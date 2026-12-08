@@ -21,7 +21,7 @@ use anyhow::{Context, Result, anyhow};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 use regex::Regex;
-use reqwest::header::{HeaderMap, ACCEPT, USER_AGENT};
+use reqwest::header::{ACCEPT, HeaderMap, USER_AGENT};
 use reqwest::{Client, redirect};
 use tokio::sync::{Mutex, Semaphore};
 use url::Url;
@@ -30,7 +30,8 @@ pub const SNIFF_BYTES: usize = 4096;
 
 const USER_AGENT_VALUE: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0";
-const ACCEPT_VALUE: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
+const ACCEPT_VALUE: &str =
+    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
 
 fn meta_charset() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
@@ -86,7 +87,12 @@ fn detect_charset(data: &[u8], tld: Option<&str>) -> Option<&'static Encoding> {
 }
 
 /// Decode bytes with the full precedence chain. Returns `(text, encoding_name)`.
-pub fn decode(data: &[u8], caller: Option<&str>, header: Option<&str>, tld: Option<&str>) -> (String, &'static str) {
+pub fn decode(
+    data: &[u8],
+    caller: Option<&str>,
+    header: Option<&str>,
+    tld: Option<&str>,
+) -> (String, &'static str) {
     let declared = usable_charset(caller).or_else(|| usable_charset(header));
     let sniffed = sniff_charset(data);
     let encoding = match declared.or(sniffed) {
@@ -138,7 +144,11 @@ impl Pacer {
 
     async fn acquire(&self) -> tokio::sync::OwnedSemaphorePermit {
         // Clone the Arc so the permit outlives this call's borrow.
-        self.permits.clone().acquire_owned().await.expect("semaphore closed")
+        self.permits
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("semaphore closed")
     }
 
     /// Wait until at least `min_interval` has elapsed since the last request to
@@ -155,7 +165,12 @@ impl Pacer {
                 let sleep_for = self.min_interval - elapsed;
                 drop(map);
                 tokio::time::sleep(sleep_for).await;
-                *self.intervals.lock().await.entry(origin.to_string()).or_insert_with(Instant::now) = Instant::now();
+                *self
+                    .intervals
+                    .lock()
+                    .await
+                    .entry(origin.to_string())
+                    .or_insert_with(Instant::now) = Instant::now();
                 return;
             }
         }
@@ -208,11 +223,7 @@ impl Fetcher {
     }
 
     fn origin_of(url: &Url) -> String {
-        format!(
-            "{}://{}",
-            url.scheme(),
-            url.host_str().unwrap_or("unknown")
-        )
+        format!("{}://{}", url.scheme(), url.host_str().unwrap_or("unknown"))
     }
 
     /// Fetch + decode a URL into a [`Page`], with retries and pacing.
@@ -256,8 +267,17 @@ impl Fetcher {
                 .bytes()
                 .await
                 .with_context(|| format!("read body {url}"))?;
-            let (html, encoding) = decode(&bytes, self.encoding.as_deref(), header_charset.as_deref(), tld);
-            return Ok(Page { html, url: final_url, encoding });
+            let (html, encoding) = decode(
+                &bytes,
+                self.encoding.as_deref(),
+                header_charset.as_deref(),
+                tld,
+            );
+            return Ok(Page {
+                html,
+                url: final_url,
+                encoding,
+            });
         }
         Err(last_err.unwrap_or_else(|| anyhow!("{url}: exhausted retries")))
     }
@@ -294,7 +314,10 @@ impl Fetcher {
                 .unwrap_or("image/jpeg")
                 .trim()
                 .to_string();
-            let bytes = resp.bytes().await.with_context(|| format!("read cover {url}"))?;
+            let bytes = resp
+                .bytes()
+                .await
+                .with_context(|| format!("read cover {url}"))?;
             return Ok((bytes.to_vec(), mime));
         }
         Err(last_err.unwrap_or_else(|| anyhow!("{url}: exhausted retries")))

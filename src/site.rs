@@ -113,10 +113,7 @@ pub const FAMILIES: &[Family] = &[
 
 /// Detect the site family: host check for blogger, then any signature match.
 pub fn detect_family(html: &Html, base: &Url) -> Option<&'static Family> {
-    if base
-        .host_str()
-        .is_some_and(|h| h.ends_with("blogspot.com"))
-    {
+    if base.host_str().is_some_and(|h| h.ends_with("blogspot.com")) {
         return FAMILIES.iter().find(|f| f.name == "blogger");
     }
     FAMILIES.iter().find(|f| {
@@ -132,7 +129,11 @@ pub fn detect_family(html: &Html, base: &Url) -> Option<&'static Family> {
 /// field across the priority cascade.
 pub fn extract_metadata(html: &Html, base: &Url, family: Option<&Family>) -> NovelInfo {
     let title = jsonld_text(html, "name")
-        .or_else(|| family.and_then(|f| f.title).and_then(|s| first_text(html, s)))
+        .or_else(|| {
+            family
+                .and_then(|f| f.title)
+                .and_then(|s| first_text(html, s))
+        })
         .or_else(|| first_text(html, r#"meta[property="og:title"]"#))
         .or_else(|| first_text(html, r#"meta[property="og:novel:novel_name"]"#))
         .or_else(|| first_text(html, r#"meta[name="title"]"#))
@@ -144,19 +145,31 @@ pub fn extract_metadata(html: &Html, base: &Url, family: Option<&Family>) -> Nov
 
     let author = jsonld_text(html, "author")
         .or_else(|| first_text(html, r#"meta[property="og:novel:author"]"#))
-        .or_else(|| family.and_then(|f| f.author).and_then(|s| first_text(html, s)))
+        .or_else(|| {
+            family
+                .and_then(|f| f.author)
+                .and_then(|s| first_text(html, s))
+        })
         .or_else(|| first_text(html, r#"meta[name="author"]"#))
         .or_else(|| first_text(html, "[itemprop=author]"))
         .unwrap_or_default();
 
     let cover = jsonld_url(html, "image")
-        .or_else(|| family.and_then(|f| f.cover).and_then(|s| first_img_src(html, s)))
+        .or_else(|| {
+            family
+                .and_then(|f| f.cover)
+                .and_then(|s| first_img_src(html, s))
+        })
         .or_else(|| first_text(html, r#"meta[property="og:image"]"#))
         .or_else(|| first_text(html, r#"meta[name="image"]"#))
         .and_then(|u| resolve_url(base, &u));
 
     let synopsis = jsonld_text(html, "description")
-        .or_else(|| family.and_then(|f| f.synopsis).and_then(|s| first_text(html, s)))
+        .or_else(|| {
+            family
+                .and_then(|f| f.synopsis)
+                .and_then(|s| first_text(html, s))
+        })
         .or_else(|| first_text(html, r#"meta[property="og:description"]"#))
         .or_else(|| first_text(html, r#"meta[name="description"]"#))
         .map(|s| strip_synopsis_prefix(&s))
@@ -241,10 +254,19 @@ fn first_img_src(html: &Html, sel: &str) -> Option<String> {
 /// resembles the host's domain label.
 fn clean_title(raw: &str, base: &Url) -> String {
     let t = normalize_ws(raw);
-    let Some(host) = base.host_str() else { return t };
-    let label = host.trim_start_matches("www.").split('.').next().unwrap_or(host);
+    let Some(host) = base.host_str() else {
+        return t;
+    };
+    let label = host
+        .trim_start_matches("www.")
+        .split('.')
+        .next()
+        .unwrap_or(host);
     let alnum = |s: &str| -> String {
-        s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
     };
     let label_norm = alnum(label);
     for sep in [" - ", " | ", " – ", " — "] {
@@ -279,7 +301,14 @@ fn strip_synopsis_prefix(s: &str) -> String {
 // ---------------------------------------------------------------- JSON-LD
 
 const BOOK_TYPES: &[&str] = &[
-    "book", "novel", "product", "article", "creativework", "series", "chapter", "bookseries",
+    "book",
+    "novel",
+    "product",
+    "article",
+    "creativework",
+    "series",
+    "chapter",
+    "bookseries",
 ];
 
 fn jsonld_scripts(html: &Html) -> Vec<Value> {
@@ -324,12 +353,12 @@ fn jsonld_lookup(html: &Html, key: &str, first_only: bool) -> Option<String> {
 fn find_in(v: &Value, key: &str, first_only: bool, typed_only: bool) -> Option<String> {
     match v {
         Value::Object(map) => {
-            if !typed_only || is_book_type(map) {
-                if let Some(hit) = map.get(key).and_then(|x| value_str(x, first_only)) {
-                    let hit = normalize_ws(&hit);
-                    if !hit.is_empty() {
-                        return Some(hit);
-                    }
+            if (!typed_only || is_book_type(map))
+                && let Some(hit) = map.get(key).and_then(|x| value_str(x, first_only))
+            {
+                let hit = normalize_ws(&hit);
+                if !hit.is_empty() {
+                    return Some(hit);
                 }
             }
             for child in map.values() {
@@ -428,7 +457,10 @@ mod tests {
         );
         assert_eq!(jsonld_text(&html, "name").as_deref(), Some("T"));
         assert_eq!(jsonld_text(&html, "author").as_deref(), Some("A"));
-        assert_eq!(jsonld_url(&html, "image").as_deref(), Some("https://x/c.jpg"));
+        assert_eq!(
+            jsonld_url(&html, "image").as_deref(),
+            Some("https://x/c.jpg")
+        );
         assert_eq!(jsonld_text(&html, "description").as_deref(), Some("D"));
     }
 

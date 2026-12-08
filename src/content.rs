@@ -28,10 +28,10 @@ const COMMON: &[&str] = &[
 ];
 
 pub fn find_body<'a>(html: &'a Html, family: Option<&Family>) -> Option<ElementRef<'a>> {
-    if let Some(sel) = family.and_then(|f| f.body) {
-        if let Some(el) = first_with_text(html, sel, 60) {
-            return Some(el);
-        }
+    if let Some(sel) = family.and_then(|f| f.body)
+        && let Some(el) = first_with_text(html, sel, 60)
+    {
+        return Some(el);
     }
     for sel in COMMON {
         if let Some(el) = first_with_text(html, sel, 200) {
@@ -89,7 +89,7 @@ fn density_scan<'a>(html: &'a Html) -> Option<ElementRef<'a>> {
     // block lacks; prefer a tighter descendant holding >=85% of the score.
     for (score, _, el) in cands.iter().skip(1) {
         if score * 20 >= best_score * 17 && is_descendant_of(el, &best) {
-            return Some(el.clone());
+            return Some(*el);
         }
     }
     Some(best)
@@ -137,17 +137,20 @@ mod tests {
                <div class="m-read"><div id="article"><p>Story text one that is comfortably longer than the sixty character family threshold.</p><p>Story text two with even more filler words in it.</p></div></div>
                </body></html>"#,
         );
-        let fam = crate::site::FAMILIES.iter().find(|f| f.name == "freewebnovel").unwrap();
+        let fam = crate::site::FAMILIES
+            .iter()
+            .find(|f| f.name == "freewebnovel")
+            .unwrap();
         let el = find_body(&html, Some(fam)).unwrap();
         assert_eq!(el.value().id(), Some("article"));
     }
 
     #[test]
     fn density_scan_picks_content_not_chrome() {
-        let story = "<p>".repeat(1);
-        let _ = story;
         let paras = (0..30)
-            .map(|i| format!("<p>Paragraph number {i} with a reasonable amount of story text in it.</p>"))
+            .map(|i| {
+                format!("<p>Paragraph number {i} with a reasonable amount of story text in it.</p>")
+            })
             .collect::<String>();
         let html = Html::parse_document(&format!(
             r#"<html><body>
@@ -162,7 +165,11 @@ mod tests {
         ));
         let el = find_body(&html, None).unwrap();
         let text = el.text().collect::<String>();
-        assert!(text.contains("Paragraph number 29"), "picked: {:?}", &el.html()[..el.html().len().min(120)]);
+        assert!(
+            text.contains("Paragraph number 29"),
+            "picked: {:?}",
+            &el.html()[..el.html().len().min(120)]
+        );
         assert!(!text.contains("site footer"), "footer leaked into body");
     }
 }

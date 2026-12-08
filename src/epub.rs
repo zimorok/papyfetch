@@ -71,7 +71,10 @@ pub fn build_epub(book: &Book, out: &Path) -> Result<()> {
     }
     // Deterministic: UUIDv5 of the source URL, so re-runs produce identical
     // package identifiers instead of epub-builder's random v4 fallback.
-    builder.set_uuid(Uuid::new_v5(&Uuid::NAMESPACE_URL, book.info.source_url.as_bytes()));
+    builder.set_uuid(Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        book.info.source_url.as_bytes(),
+    ));
     builder.set_toc_name("Table of Contents");
     builder
         .stylesheet(STYLE_CSS.as_bytes())
@@ -83,7 +86,8 @@ pub fn build_epub(book: &Book, out: &Path) -> Result<()> {
         builder
             .add_cover_image(&fname, bytes.as_slice(), mime.as_str())
             .context("cover image")?;
-        let page = format!(r#"<div style="text-align:center"><img src="{fname}" alt="cover"/></div>"#);
+        let page =
+            format!(r#"<div style="text-align:center"><img src="{fname}" alt="cover"/></div>"#);
         let doc = xhtml_doc("Cover", lang, &page);
         builder
             .add_content(
@@ -157,12 +161,10 @@ pub fn build_epub(book: &Book, out: &Path) -> Result<()> {
                     lang,
                     &format!(r#"<div id="volume"><h1>{}</h1></div>"#, esc(vol)),
                 );
-                let mut vc = EpubContent::new(
-                    format!("volume_{:03}.xhtml", volume_count),
-                    vdoc.as_bytes(),
-                )
-                .title(vol.to_string())
-                .reftype(ReferenceType::Text);
+                let mut vc =
+                    EpubContent::new(format!("volume_{:03}.xhtml", volume_count), vdoc.as_bytes())
+                        .title(vol.to_string())
+                        .reftype(ReferenceType::Text);
                 for (j, c2) in book.chapters.iter().enumerate() {
                     if c2.volume.as_deref() == Some(vol) {
                         vc = vc.child(TocElement::new(
@@ -175,9 +177,7 @@ pub fn build_epub(book: &Book, out: &Path) -> Result<()> {
                 last_volume = Some(vol.to_string());
             }
             builder
-                .add_content(
-                    EpubContent::new(&href, doc.as_bytes()).reftype(ReferenceType::Text),
-                )
+                .add_content(EpubContent::new(&href, doc.as_bytes()).reftype(ReferenceType::Text))
                 .with_context(|| format!("chapter {}", ch.title))?;
         } else {
             last_volume = None;

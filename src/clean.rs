@@ -40,9 +40,30 @@ const CF: [u32; 170] = [
 ];
 
 const BAD_TAGS: &[&str] = &[
-    "address", "amp-auto-ads", "audio", "button", "figcaption", "footer", "form", "header",
-    "iframe", "input", "ins", "map", "nav", "noscript", "object", "output", "pirate", "script",
-    "select", "source", "style", "textarea", "tfoot", "video",
+    "address",
+    "amp-auto-ads",
+    "audio",
+    "button",
+    "figcaption",
+    "footer",
+    "form",
+    "header",
+    "iframe",
+    "input",
+    "ins",
+    "map",
+    "nav",
+    "noscript",
+    "object",
+    "output",
+    "pirate",
+    "script",
+    "select",
+    "source",
+    "style",
+    "textarea",
+    "tfoot",
+    "video",
 ];
 
 const BAD_CSS: &str = ".adblock-service,.sharedaddy,.saboxplugin-wrap,.adbox,.ads-middle,.ads,.adsbygoogle,.adsense-code,.cb_p6_patreon_button,.code-block,.ezoic-ad-adaptive,.ezoic-ad,.ezoic-adpicker-ad,.googlepublisherads,.inline-ad-slot,.jp-relatedposts,.wp-post-navigation,a[href*='patreon.com'],a[href*='paypal.me']";
@@ -67,7 +88,11 @@ fn is_nonprintable(c: char) -> bool {
 
 /// Port `clean_text`: trim, drop non-printables, escape `<` and `>`.
 fn clean_text(text: &str) -> String {
-    let cleaned: String = text.trim().chars().filter(|c| !is_nonprintable(*c)).collect();
+    let cleaned: String = text
+        .trim()
+        .chars()
+        .filter(|c| !is_nonprintable(*c))
+        .collect();
     cleaned.replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -237,7 +262,10 @@ mod tests {
         assert!(out.contains("<p><em>emph</em></p>"), "{out}");
         assert!(!out.contains("bad()"), "{out}");
         assert!(!out.contains("AD"), "{out}");
-        assert!(!out.contains("Chapter 1: Title"), "leading heading leaked: {out}");
+        assert!(
+            !out.contains("Chapter 1: Title"),
+            "leading heading leaked: {out}"
+        );
         // order preserved
         let one = out.find("<p>One</p>").unwrap();
         let two = out.find("<p>Two</p>").unwrap();
@@ -248,7 +276,10 @@ mod tests {
     #[test]
     fn duplicate_separators_collapse() {
         let frag = scraper::Html::parse_fragment("<div><p>A</p><br><br><br><p>B</p></div>");
-        let root = frag.select(&Selector::parse("div").unwrap()).next().unwrap();
+        let root = frag
+            .select(&Selector::parse("div").unwrap())
+            .next()
+            .unwrap();
         let base = Url::parse("https://example.com/x").unwrap();
         let out = extract_contents(&root, &base);
         assert_eq!(out, "<p>A</p><p>B</p>");
@@ -259,7 +290,10 @@ mod tests {
         let frag = scraper::Html::parse_fragment(
             r#"<div><img data-src="//cdn.example.com/a.jpg" data-lazy-src="ignored"><p>t</p></div>"#,
         );
-        let root = frag.select(&Selector::parse("div").unwrap()).next().unwrap();
+        let root = frag
+            .select(&Selector::parse("div").unwrap())
+            .next()
+            .unwrap();
         let base = Url::parse("https://example.com/novel/x/chapter-1").unwrap();
         let out = extract_contents(&root, &base);
         assert!(

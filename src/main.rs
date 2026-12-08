@@ -135,10 +135,22 @@ async fn main() -> Result<()> {
     eprintln!("-> chapters detected: {}", chapter_list.len());
 
     if args.from.is_some() || args.to.is_some() {
-        let from = args.from.unwrap_or(1).saturating_sub(1).min(chapter_list.len());
-        let to = args.to.unwrap_or(chapter_list.len()).min(chapter_list.len());
+        let from = args
+            .from
+            .unwrap_or(1)
+            .saturating_sub(1)
+            .min(chapter_list.len());
+        let to = args
+            .to
+            .unwrap_or(chapter_list.len())
+            .min(chapter_list.len());
         if from >= to {
-            bail!("empty chapter range {}..={} of {}", from + 1, to, chapter_list.len());
+            bail!(
+                "empty chapter range {}..={} of {}",
+                from + 1,
+                to,
+                chapter_list.len()
+            );
         }
         let sliced: Vec<Chapter> = chapter_list.drain(from..to).collect();
         chapter_list = sliced;
@@ -205,7 +217,7 @@ async fn main() -> Result<()> {
                 eprintln!("warn: [{}] {}: {e}", i + 1, chapter_list[i].title);
             }
         }
-        if args.verbose || done % 25 == 0 || done == total {
+        if args.verbose || done.is_multiple_of(25) || done == total {
             eprintln!(
                 "   {done}/{total} chapters ({}%) elapsed {:.0}s",
                 done * 100 / total.max(1),
@@ -353,7 +365,10 @@ mod tests {
             Path::new("/abs/b.epub")
         };
         assert_eq!(resolve_output(Some(abs), Some(f), "T"), abs);
-        assert_eq!(resolve_output(None, None, "My Novel"), Path::new("My Novel.epub"));
+        assert_eq!(
+            resolve_output(None, None, "My Novel"),
+            Path::new("My Novel.epub")
+        );
         assert_eq!(
             resolve_output(Some(Path::new("x.epub")), None, "T"),
             Path::new("x.epub")

@@ -28,46 +28,46 @@ pub async fn collect_chapters(
     eprintln!("  chapter list page 1: {} chapters", chapters.len());
 
     // Strategy A: declared pagination (data-current-page / data-total-page).
-    if let Some((cur, total)) = declared_pages(&html0) {
-        if total > cur {
-            eprintln!("  pagination: {total} declared pages");
-            let mut fetched = cur;
-            let mut stagnant = 0;
-            while fetched < total && (max_pages == 0 || fetched - cur < max_pages) {
-                fetched += 1;
-                let next = page_url(&base, fetched);
-                let p = match fetcher.fetch(&next).await {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("  warn: list page {fetched} failed: {e}");
-                        break;
-                    }
-                };
-                let h = Html::parse_document(&p.html);
-                let found = extract_chapters(&h, &Url::parse(&p.url)?, family);
-                let before = chapters.len();
-                for c in found {
-                    if seen.insert(c.url.clone()) {
-                        chapters.push(c);
-                    }
+    if let Some((cur, total)) = declared_pages(&html0)
+        && total > cur
+    {
+        eprintln!("  pagination: {total} declared pages");
+        let mut fetched = cur;
+        let mut stagnant = 0;
+        while fetched < total && (max_pages == 0 || fetched - cur < max_pages) {
+            fetched += 1;
+            let next = page_url(&base, fetched);
+            let p = match fetcher.fetch(&next).await {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("  warn: list page {fetched} failed: {e}");
+                    break;
                 }
-                let added = chapters.len() - before;
-                eprintln!(
-                    "  chapter list page {fetched}/{total}: +{added} (total {})",
-                    chapters.len()
-                );
-                if added == 0 {
-                    stagnant += 1;
-                    if stagnant >= 2 {
-                        break;
-                    }
-                } else {
-                    stagnant = 0;
+            };
+            let h = Html::parse_document(&p.html);
+            let found = extract_chapters(&h, &Url::parse(&p.url)?, family);
+            let before = chapters.len();
+            for c in found {
+                if seen.insert(c.url.clone()) {
+                    chapters.push(c);
                 }
             }
-            order_chapters(&mut chapters);
-            return Ok(chapters);
+            let added = chapters.len() - before;
+            eprintln!(
+                "  chapter list page {fetched}/{total}: +{added} (total {})",
+                chapters.len()
+            );
+            if added == 0 {
+                stagnant += 1;
+                if stagnant >= 2 {
+                    break;
+                }
+            } else {
+                stagnant = 0;
+            }
         }
+        order_chapters(&mut chapters);
+        return Ok(chapters);
     }
 
     // Strategy B: rel=next / Next-text link chain.
@@ -133,23 +133,17 @@ fn declared_pages(html: &Html) -> Option<(usize, usize)> {
     let el = html.select(&sel).next()?;
     let cur: usize = el.value().attr("data-current-page")?.parse().ok()?;
     let total: usize = el.value().attr("data-total-page")?.parse().ok()?;
-    if total > 0 {
-        Some((cur, total))
-    } else {
-        None
-    }
+    if total > 0 { Some((cur, total)) } else { None }
 }
 
 fn find_next_page(html: &Html, base: &Url, chapters: &HashSet<String>) -> Option<String> {
     // 1. rel=next
-    if let Ok(sel) = Selector::parse(r#"a[rel~="next"]"#) {
-        if let Some(el) = html.select(&sel).next() {
-            if let Some(u) = site::resolve_url(base, el.value().attr("href")?) {
-                if !chapters.contains(&u) {
-                    return Some(u);
-                }
-            }
-        }
+    if let Ok(sel) = Selector::parse(r#"a[rel~="next"]"#)
+        && let Some(el) = html.select(&sel).next()
+        && let Some(u) = site::resolve_url(base, el.value().attr("href")?)
+        && !chapters.contains(&u)
+    {
+        return Some(u);
     }
     // 2. page-pattern links, or a bare "next" text link, that are not known
     //    chapter URLs already.
@@ -173,9 +167,7 @@ fn find_next_page(html: &Html, base: &Url, chapters: &HashSet<String>) -> Option
 
 fn page_link_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)([?&](?:page|p)=\d+|/page/\d+|/\d+\.html?$)").unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"(?i)([?&](?:page|p)=\d+|/page/\d+|/\d+\.html?$)").unwrap())
 }
 
 /// Family selector first; generic link scoring when it yields < 3 chapters.
@@ -243,11 +235,7 @@ fn select_links(html: &Html, sel: &str, base: &Url) -> Option<Vec<Chapter>> {
             volume: None,
         });
     }
-    if out.is_empty() {
-        None
-    } else {
-        Some(out)
-    }
+    if out.is_empty() { None } else { Some(out) }
 }
 
 /// Generic fallback: score every link for chapter-likeness, then keep the
@@ -292,7 +280,10 @@ fn generic_scan(html: &Html, base: &Url) -> Vec<Chapter> {
     }
     let mut groups: BTreeMap<String, Vec<(i32, usize, Chapter)>> = BTreeMap::new();
     for item in scored.iter().cloned() {
-        groups.entry(prefix_key(&item.2.url)).or_default().push(item);
+        groups
+            .entry(prefix_key(&item.2.url))
+            .or_default()
+            .push(item);
     }
     let best = groups
         .values()
@@ -366,9 +357,7 @@ fn url_number_re() -> &'static Regex {
 
 fn bare_number_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?:^|/)(\d+(?:\.\d+)?)(?:\.s?html?)?(?:/|$|\?|#)").unwrap()
-    })
+    RE.get_or_init(|| Regex::new(r"(?:^|/)(\d+(?:\.\d+)?)(?:\.s?html?)?(?:/|$|\?|#)").unwrap())
 }
 
 fn parse_cap(c: Option<regex::Captures<'_>>, idx: usize) -> Option<f64> {
@@ -386,7 +375,7 @@ pub fn chapter_number(title: &str, url: &str) -> Option<f64> {
 
 /// If >=70% of chapters carry numbers and they run strictly descending, the
 /// site lists newest-first: flip. Otherwise trust document order.
-fn order_chapters(chapters: &mut Vec<Chapter>) {
+fn order_chapters(chapters: &mut [Chapter]) {
     let nums: Vec<f64> = chapters.iter().filter_map(|c| c.number).collect();
     if nums.len() * 10 < chapters.len() * 7 {
         return;
@@ -429,7 +418,10 @@ mod tests {
             ),
             Some(1496.0)
         );
-        assert_eq!(chapter_number("第12章 回归", "https://x/novel/s/chapter-12"), Some(12.0));
+        assert_eq!(
+            chapter_number("第12章 回归", "https://x/novel/s/chapter-12"),
+            Some(12.0)
+        );
         assert_eq!(
             chapter_number("No number here", "https://x/novel/s/1234.html"),
             Some(1234.0)
@@ -456,7 +448,10 @@ mod tests {
         };
         let mut v = vec![mk("3"), mk("2"), mk("1")];
         order_chapters(&mut v);
-        assert_eq!(v.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["1", "2", "3"]);
+        assert_eq!(
+            v.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(),
+            ["1", "2", "3"]
+        );
     }
 
     #[test]
@@ -469,7 +464,10 @@ mod tests {
                </ul></body></html>"#,
         );
         let base = Url::parse("https://example.com/novel/s").unwrap();
-        let fam = crate::site::FAMILIES.iter().find(|f| f.name == "freewebnovel").unwrap();
+        let fam = crate::site::FAMILIES
+            .iter()
+            .find(|f| f.name == "freewebnovel")
+            .unwrap();
         let chapters = extract_chapters(&html, &base, Some(fam));
         assert_eq!(chapters.len(), 3);
         assert_eq!(chapters[0].url, "https://example.com/novel/s/chapter-1");

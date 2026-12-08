@@ -1,5 +1,7 @@
 # papyfetch
 
+[![version 0.1.0](https://img.shields.io/badge/version-0.1.0-blue)](CHANGELOG.md)
+
 **Paste a novel URL, get an EPUB.**
 
 papyfetch is a single-purpose, pure-Rust web crawler. Give it the URL of an
@@ -151,6 +153,12 @@ is ~10 lines of inert data in `src/site.rs`, no code.
 - **Proxy support** — crawling through an HTTP/SOCKS proxy is not supported
   in this version. Planned as a `--proxy` flag; the fetcher already owns its
   HTTP client, so wiring it through is small.
+
+## Versioning
+
+Current version: **0.1.0** — history in [CHANGELOG.md](CHANGELOG.md).
+The version in `Cargo.toml` is the single source of truth; the binary
+reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
 
 ## License
 

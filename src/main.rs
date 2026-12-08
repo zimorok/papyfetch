@@ -257,6 +257,9 @@ async fn main() -> Result<()> {
             "   re-run to retry; pass --cache <dir> to keep the {} successful chapters",
             book.completed_count()
         );
+        // Non-zero exit so orchestrators (scripts, server mode) can detect
+        // partial failures even though the EPUB was still written.
+        std::process::exit(1);
     }
     Ok(())
 }

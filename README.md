@@ -8,8 +8,6 @@ every chapter, cleans the text, and assembles an EPUB containing the title,
 author, cover, synopsis, and a navigable table of contents. No per-site
 plugins, no external binaries: one Rust program.
 
-Tested end-to-end on a 1,496-chapter novel (freewebnovel.com): full book,
-0 failed chapters.
 
 ## How it works
 
@@ -112,6 +110,12 @@ papyfetch --encoding gbk "<novel URL>"
 
 ## Site support
 
+The idea behind papyfetch is to remove the dependence on site-specific
+crawlers entirely. For any URL it tries to detect the page's HTML structure
+on its own and extract the relevant information — title, author, chapter
+list, cover, synopsis, language — with per-family presets acting only as a
+precision boost for known templates.
+
 Selector presets ship for these families (detected automatically):
 
 | Family | Recognizes |
@@ -128,6 +132,25 @@ Selector presets ship for these families (detected automatically):
 Everything else works through the generic heuristics described above — the
 presets only make known sites faster and more precise. Adding a new family
 is ~10 lines of inert data in `src/site.rs`, no code.
+
+## TODO List
+
+- **AI harness** — wire an OpenAI-compatible API endpoint into the detection
+  pipeline: when the generic heuristics are uncertain (ambiguous chapter
+  list, no story container found), the page structure is sent to the model,
+  which proposes the right selectors. Confirmed presets then live as ordinary
+  site-family data, so unknown sites get supported without shipping
+  per-site code.
+- **GUI & server mode** — a small HTTP API (submit URL → poll job → download
+  EPUB) plus a web UI, so papyfetch can be deployed on a server and used
+  from anywhere, not just a local machine.
+- **Cloudflare-protected sites** — known to fail silently: the challenge page
+  parses as a valid page that contains no chapters. A Cloudflare-bypass proxy
+  would mitigate this but requires external tooling; to be implemented in a
+  future version.
+- **Proxy support** — crawling through an HTTP/SOCKS proxy is not supported
+  in this version. Planned as a `--proxy` flag; the fetcher already owns its
+  HTTP client, so wiring it through is small.
 
 ## License
 

@@ -1,0 +1,28 @@
+# === Build artifacts ===
+/target/
+**/*.rs.bk
+
+# === Runtime outputs: built EPUBs + cleaned-chapter cache ===
+*.epub
+/cache/
+
+# === Site-structure probe dumps (curl output, not code) ===
+/probe*.html
+/fn*.html
+/ch*.html
+
+# === Secrets & local config — keep out of the repo ===
+.env
+.env.*
+*.pem
+*.key
+secrets*
+credentials*
+
+# === Editors / OS junk ===
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store

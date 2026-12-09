@@ -1,6 +1,6 @@
 # papyfetch
 
-[![version 0.2.0](https://img.shields.io/badge/version-0.2.0-blue)](CHANGELOG.md)
+[![version 0.3.0](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
 
 **Paste a novel URL, get an EPUB.**
 
@@ -77,6 +77,60 @@ directory.
 | `--encoding <NAME>` | Force a charset (e.g. `gbk`), overriding detection |
 | `--max-pages <N>` | Cap chapter-list pagination pages (default: 100; 0 = unlimited) |
 | `-v, --verbose` | Per-chapter progress output |
+| `--log-dir <DIR>` | Write the run log here (default: `%LOCALAPPDATA%\papyfetch\logs` on Windows, `~/Library/Logs/papyfetch` on macOS, `$XDG_DATA_HOME/papyfetch/logs` on Linux) |
+| `--no-log` | Disable the run log file (errors are still reported in-memory) |
+| `--github-token <TOK>` | File a GitHub issue automatically when a run fails (or set `GITHUB_TOKEN`) |
+
+### Error reporting
+
+Every run writes a human-readable log file — app version, embedded git
+commit, OS/architecture, the full command line (token masked), the target
+URL, a phase timeline, every HTTP request, and a summary with chapter
+counts, an error-code histogram, the output EPUB and the exit code:
+
+```text
+========================================
+papyfetch run log
+========================================
+run_id:    6f2b…
+started:   2026-12-09T05:20:31Z (all event times are UTC)
+app:       papyfetch 0.3.0 (commit 46d7dfe)
+os:        windows x86_64
+args:      papyfetch https://example.test/novel --cache .cache
+url:       https://example.test/novel
+----------------------------------------
+[13:20:31.204] PHASE  INDEX   fetching https://example.test/novel
+[13:20:33.011] REQ     https://example.test/novel — 200 (412331 bytes, attempt 1)
+[13:20:41.882] WARN    PF-SITE-NOFAMILY  no signature match — generic heuristics
+[13:21:02.117] ERROR   PF-CH-429  chapter 42: [PF-NET-429] …: HTTP 429 Too Many Requests
+----------------------------------------
+summary
+----------------------------------------
+chapters:  41 ok, 1 failed
+codes:     PF-CH-429 x1, PF-SITE-NOFAMILY x1
+epub:      novel.epub (2140881 bytes)
+exit:      1 — partial chapter failure (EPUB still written)
+```
+
+Every failure carries a stable `PF-<DOMAIN>-<CODE>` identifier (`PF-NET-*`
+network, `PF-SITE-*` extraction, `PF-CH-*` per chapter, `PF-CACHE-*`,
+`PF-EPUB-*`, `PF-RUN-*`) so any report can be pinned to an exact cause.
+When a run ends non-zero, the error, the log path and the codes are printed
+automatically, and papyfetch offers to file a GitHub issue pre-filled with
+the log tail:
+
+```text
+error: [PF-SITE-NOCHAPS] no chapters found on the page
+log:   C:\Users\you\AppData\Local\papyfetch\logs\run-20261209-052031-6f2b9c1a.log
+codes: PF-SITE-NOCHAPS x1
+create a GitHub issue for this? [y/N]
+```
+
+Answering `y` files the issue via the API when a token is available
+(`--github-token` or `GITHUB_TOKEN`); otherwise a prefilled issue URL is
+printed. Exit codes: `0` success, `1` partial chapter failure, `2` usage,
+`3` network, `4` extraction, `5` cache, `6` EPUB write, `7` Cloudflare
+challenge detected, `101` panic, `130` interrupted.
 
 ### Examples
 
@@ -150,17 +204,18 @@ is ~10 lines of inert data in `src/site.rs`, no code.
 - **GUI & server mode** — a small HTTP API (submit URL → poll job → download
   EPUB) plus a web UI, so papyfetch can be deployed on a server and used
   from anywhere, not just a local machine.
-- **Cloudflare-protected sites** — known to fail silently: the challenge page
-  parses as a valid page that contains no chapters. A Cloudflare-bypass proxy
-  would mitigate this but requires external tooling; to be implemented in a
-  future version.
+- **Cloudflare-protected sites** — the challenge page parses as a valid page
+  that contains no chapters; as of 0.3.0 that failure is named explicitly
+  (`PF-NET-403CF` instead of a silent "0 chapters"). A Cloudflare-bypass
+  proxy would fix it outright but requires external tooling; to be
+  implemented in a future version.
 - **Proxy support** — crawling through an HTTP/SOCKS proxy is not supported
   in this version. Planned as a `--proxy` flag; the fetcher already owns its
   HTTP client, so wiring it through is small.
 
 ## Versioning
 
-Current version: **0.2.0** — history in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.3.0** — history in [CHANGELOG.md](CHANGELOG.md).
 The version in `Cargo.toml` is the single source of truth; the binary
 reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
 

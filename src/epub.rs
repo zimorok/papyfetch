@@ -178,7 +178,7 @@ pub fn build_epub(book: &Book, out: &Path) -> Result<()> {
             }
             builder
                 .add_content(EpubContent::new(&href, doc.as_bytes()).reftype(ReferenceType::Text))
-                .with_context(|| format!("chapter {}", ch.title))?;
+                .with_context(|| format!("[PF-EPUB-INSERT] chapter {}", ch.title))?;
         } else {
             last_volume = None;
             builder
@@ -187,11 +187,14 @@ pub fn build_epub(book: &Book, out: &Path) -> Result<()> {
                         .title(ch.title.clone())
                         .reftype(ReferenceType::Text),
                 )
-                .with_context(|| format!("chapter {}", ch.title))?;
+                .with_context(|| format!("[PF-EPUB-INSERT] chapter {}", ch.title))?;
         }
     }
 
-    let mut file = File::create(out).with_context(|| format!("create {}", out.display()))?;
-    builder.generate(&mut file).context("write epub")?;
+    let mut file =
+        File::create(out).with_context(|| format!("[PF-EPUB-CREATE] create {}", out.display()))?;
+    builder
+        .generate(&mut file)
+        .context("[PF-EPUB-WRITE] write epub")?;
     Ok(())
 }

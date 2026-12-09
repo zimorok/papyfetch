@@ -10,6 +10,7 @@ use regex::Regex;
 use scraper::{Html, Selector};
 use url::Url;
 
+use crate::log;
 use crate::model::Chapter;
 use crate::net::{Fetcher, Page};
 use crate::site::{self, Family};
@@ -34,12 +35,21 @@ pub async fn collect_chapters(
         eprintln!("  pagination: {total} declared pages");
         let mut fetched = cur;
         let mut stagnant = 0;
+        let mut stalled = false;
+        let mut list_fail = false;
         while fetched < total && (max_pages == 0 || fetched - cur < max_pages) {
             fetched += 1;
             let next = page_url(&base, fetched);
             let p = match fetcher.fetch(&next).await {
                 Ok(p) => p,
                 Err(e) => {
+                    list_fail = true;
+                    if let Some(l) = log::global() {
+                        l.warn(
+                            "PF-SITE-LISTPAGE",
+                            &format!("list page {fetched}/{total} failed: {e}"),
+                        );
+                    }
                     eprintln!("  warn: list page {fetched} failed: {e}");
                     break;
                 }
@@ -60,11 +70,32 @@ pub async fn collect_chapters(
             if added == 0 {
                 stagnant += 1;
                 if stagnant >= 2 {
+                    stalled = true;
+                    if let Some(l) = log::global() {
+                        l.warn(
+                            "PF-SITE-PAGESTALL",
+                            &format!(
+                                "declared {total} pages but only {fetched} produced new chapters"
+                            ),
+                        );
+                    }
                     break;
                 }
             } else {
                 stagnant = 0;
             }
+        }
+        // Stopped short of the declared total without a fetch error or a
+        // stall: --max-pages cut the run short (recorded for diagnosis).
+        if !stalled
+            && !list_fail
+            && fetched < total
+            && let Some(l) = log::global()
+        {
+            l.warn(
+                "PF-SITE-MAXPAGES",
+                &format!("stopped at {fetched}/{total} pages (--max-pages {max_pages})"),
+            );
         }
         order_chapters(&mut chapters);
         return Ok(chapters);
@@ -82,6 +113,9 @@ pub async fn collect_chapters(
         let p = match fetcher.fetch(&nurl).await {
             Ok(p) => p,
             Err(e) => {
+                if let Some(l) = log::global() {
+                    l.warn("PF-SITE-LISTPAGE", &format!("list page {nurl} failed: {e}"));
+                }
                 eprintln!("  warn: list page failed: {e}");
                 break;
             }
@@ -179,6 +213,18 @@ pub fn extract_chapters(html: &Html, base: &Url, family: Option<&Family>) -> Vec
     if chapters.len() < 3 {
         let generic = generic_scan(html, base);
         if generic.len() > chapters.len() {
+            if family.is_some()
+                && let Some(l) = log::global()
+            {
+                l.warn(
+                    "PF-SITE-FALLBACK",
+                    &format!(
+                        "family selector found {} chapters; generic scan found {}",
+                        chapters.len(),
+                        generic.len()
+                    ),
+                );
+            }
             chapters = generic;
         }
     }

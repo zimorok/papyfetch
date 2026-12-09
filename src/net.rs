@@ -26,6 +26,8 @@ use reqwest::{Client, redirect};
 use tokio::sync::{Mutex, Semaphore};
 use url::Url;
 
+use crate::log;
+
 pub const SNIFF_BYTES: usize = 4096;
 
 const USER_AGENT_VALUE: &str =
@@ -228,7 +230,7 @@ impl Fetcher {
 
     /// Fetch + decode a URL into a [`Page`], with retries and pacing.
     pub async fn fetch(&self, url: &str) -> Result<Page> {
-        let parsed = Url::parse(url).context("parse url")?;
+        let parsed = Url::parse(url).context("[PF-USE-URL] parse url")?;
         let origin = Self::origin_of(&parsed);
         let tld = parsed.host_str().and_then(|h| h.rsplit('.').next());
 
@@ -239,23 +241,47 @@ impl Fetcher {
         for attempt in 0..=self.max_retries {
             if attempt > 0 {
                 let backoff = Duration::from_millis(500 * 2u64.pow(attempt - 1));
+                if let Some(l) = log::global() {
+                    l.request(
+                        url,
+                        &format!("retry {} in {}ms", attempt + 1, backoff.as_millis()),
+                    );
+                }
                 tokio::time::sleep(backoff).await;
                 self.pacer.pace(&origin).await;
             }
             let resp = match self.client.get(parsed.as_str()).send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = Some(anyhow!("request {url}: {e}"));
+                    last_err = Some(classify_send_error(url, &e));
                     continue;
                 }
             };
             let status = resp.status();
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-                last_err = Some(anyhow!("{url}: HTTP {status}"));
+                if let Some(l) = log::global() {
+                    l.request(
+                        url,
+                        &format!("{status}, attempt {} — retrying", attempt + 1),
+                    );
+                }
+                last_err = Some(coded_status_error(url, status.as_u16()));
                 continue;
             }
             if !status.is_success() {
-                return Err(anyhow!("{url}: HTTP {status}"));
+                // Read the body so a 403 can be told apart from a Cloudflare
+                // challenge (the silent-failure case this tool must name).
+                let body = resp.text().await.unwrap_or_default();
+                if let Some(l) = log::global() {
+                    l.request(url, &format!("{status} ({} bytes)", body.len()));
+                }
+                let code = if status.as_u16() == 403 && looks_like_challenge(&body) {
+                    "PF-NET-403CF"
+                } else {
+                    status_code(status.as_u16())
+                };
+                let snippet: String = body.chars().take(300).collect();
+                return Err(anyhow!("[{code}] {url}: HTTP {status}: {snippet}"));
             }
             let final_url = resp.url().to_string();
             let header_charset = resp
@@ -266,25 +292,37 @@ impl Fetcher {
             let bytes = resp
                 .bytes()
                 .await
-                .with_context(|| format!("read body {url}"))?;
+                .with_context(|| format!("[PF-NET-ERROR] read body {url}"))?;
+            if let Some(l) = log::global() {
+                l.request(
+                    url,
+                    &format!("{status} ({} bytes, attempt {})", bytes.len(), attempt + 1),
+                );
+            }
             let (html, encoding) = decode(
                 &bytes,
                 self.encoding.as_deref(),
                 header_charset.as_deref(),
                 tld,
             );
+            if html.trim().is_empty() {
+                return Err(anyhow!(
+                    "[PF-NET-EMPTY] {url}: 200 with an empty body (content-type {})",
+                    header_charset.as_deref().unwrap_or("?")
+                ));
+            }
             return Ok(Page {
                 html,
                 url: final_url,
                 encoding,
             });
         }
-        Err(last_err.unwrap_or_else(|| anyhow!("{url}: exhausted retries")))
+        Err(last_err.unwrap_or_else(|| anyhow!("[PF-NET-RETRY] {url}: exhausted retries")))
     }
 
     /// Fetch raw bytes (for the cover image), with retries and pacing.
     pub async fn fetch_bytes(&self, url: &str) -> Result<(Vec<u8>, String)> {
-        let parsed = Url::parse(url).context("parse url")?;
+        let parsed = Url::parse(url).context("[PF-USE-URL] parse url")?;
         let origin = Self::origin_of(&parsed);
         let _permit = self.pacer.acquire().await;
         self.pacer.pace(&origin).await;
@@ -297,12 +335,16 @@ impl Fetcher {
             let resp = match self.client.get(parsed.as_str()).send().await {
                 Ok(r) => r,
                 Err(e) => {
-                    last_err = Some(anyhow!("request {url}: {e}"));
+                    last_err = Some(classify_send_error(url, &e));
                     continue;
                 }
             };
             if !resp.status().is_success() {
-                return Err(anyhow!("{url}: HTTP {}", resp.status()));
+                let status = resp.status();
+                return Err(anyhow!(
+                    "[{}] {url}: HTTP {status}",
+                    status_code(status.as_u16())
+                ));
             }
             let mime = resp
                 .headers()
@@ -317,11 +359,65 @@ impl Fetcher {
             let bytes = resp
                 .bytes()
                 .await
-                .with_context(|| format!("read cover {url}"))?;
+                .with_context(|| format!("[PF-NET-ERROR] read cover {url}"))?;
             return Ok((bytes.to_vec(), mime));
         }
-        Err(last_err.unwrap_or_else(|| anyhow!("{url}: exhausted retries")))
+        Err(last_err.unwrap_or_else(|| anyhow!("[PF-NET-RETRY] {url}: exhausted retries")))
     }
+}
+
+/// Map a transport error to a coded anyhow error (DNS/timeout/connect).
+/// reqwest surfaces the concrete cause (dns error, timed out, connection
+/// refused) in the error's source chain, so the whole chain is inspected.
+fn classify_send_error(url: &str, e: &reqwest::Error) -> anyhow::Error {
+    use std::error::Error as _;
+    let mut msg = String::new();
+    let mut src: Option<&dyn std::error::Error> = e.source();
+    while let Some(s) = src {
+        msg.push_str(&s.to_string().to_lowercase());
+        msg.push(' ');
+        src = s.source();
+    }
+    let top = e.to_string().to_lowercase();
+    let code = if msg.contains("dns") || msg.contains("resolve") || top.contains("dns") {
+        "PF-NET-DNS"
+    } else if e.is_timeout() || msg.contains("timed out") {
+        "PF-NET-TIMEOUT"
+    } else if e.is_connect() {
+        "PF-NET-CONNECT"
+    } else {
+        "PF-NET-ERROR"
+    };
+    anyhow!("[{code}] request {url}: {e}")
+}
+
+/// Code for a retriable HTTP status used as `last_err`.
+fn coded_status_error(url: &str, status: u16) -> anyhow::Error {
+    anyhow!("[{}] {url}: HTTP {status}", status_code(status))
+}
+
+/// Stable code for an HTTP status (403 needs body inspection; handled by
+/// the caller with `looks_like_challenge`).
+fn status_code(status: u16) -> &'static str {
+    match status {
+        403 => "PF-NET-403",
+        404 => "PF-NET-404",
+        410 => "PF-NET-410",
+        429 => "PF-NET-429",
+        s if (500..600).contains(&s) => "PF-NET-5XX",
+        _ => "PF-NET-HTTP",
+    }
+}
+
+/// Does this HTML look like an anti-bot interstitial rather than content?
+pub fn looks_like_challenge(html: &str) -> bool {
+    let low = html.to_ascii_lowercase();
+    low.contains("just a moment")
+        || low.contains("checking your browser")
+        || low.contains("cf-chl")
+        || low.contains("cf-wrapper")
+        || low.contains("attention required")
+        || (low.contains("cloudflare") && low.contains("enable javascript"))
 }
 
 #[cfg(test)]
@@ -381,5 +477,28 @@ mod tests {
         let (text, enc) = decode(html, None, None, None);
         assert_eq!(enc, "UTF-8");
         assert_eq!(text, "héllo 中文");
+    }
+
+    #[test]
+    fn challenge_pages_are_detected() {
+        assert!(looks_like_challenge(
+            "<html><title>Just a moment...</title></html>"
+        ));
+        assert!(looks_like_challenge("<div id=\"cf-wrapper\">x</div>"));
+        assert!(looks_like_challenge(
+            "Cloudflare<br>Enable JavaScript and cookies to continue"
+        ));
+        assert!(!looks_like_challenge(
+            "<html><body><div id=\"article\"><p>Chapter one text.</p></div></body></html>"
+        ));
+    }
+
+    #[test]
+    fn status_codes_are_stable() {
+        assert_eq!(status_code(403), "PF-NET-403");
+        assert_eq!(status_code(404), "PF-NET-404");
+        assert_eq!(status_code(429), "PF-NET-429");
+        assert_eq!(status_code(503), "PF-NET-5XX");
+        assert_eq!(status_code(418), "PF-NET-HTTP");
     }
 }

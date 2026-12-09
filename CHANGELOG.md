@@ -14,6 +14,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+- Always-on, human-readable run log (`src/log.rs`). Every run writes a text
+  file under the platform logs directory (override with `--log-dir`, disable
+  with `--no-log`) recording the app version, embedded git commit, OS and
+  architecture, the full command line with the GitHub token masked, the
+  target URL, a phase timeline, every HTTP request, per-chapter results, and
+  a summary with chapter counts, an error-code histogram, the output EPUB and
+  the exit code. The log is retained across runs (newest 20 kept).
+- Stable `PF-<DOMAIN>-<CODE>` error identifiers emitted at every failure
+  site (`PF-NET-*`, `PF-SITE-*`, `PF-CH-*`, `PF-CACHE-*`, `PF-EPUB-*`,
+  `PF-RUN-*`), so any report pins an error to an exact cause. Codes are also
+  the hook points the planned AI harness will reuse.
+- Automatic error report: on any non-zero exit the error, the run-log path
+  and the code histogram are printed, and papyfetch offers to file a GitHub
+  issue pre-filled with the log tail. `--github-token` (or `GITHUB_TOKEN`)
+  files it through the API; otherwise a prefilled issue URL is printed.
+- Panic hook: a panic (including one inside a chapter task) is captured into
+  the run log with a backtrace and a `PF-RUN-PANIC` code instead of vanishing.
+- Explicit Cloudflare-challenge detection (`PF-NET-403CF`): a challenge page
+  that yields no chapters is now named as such rather than reported as a
+  silent empty result.
+- `build.rs` embeds the git commit (with a `-dirty` marker) into the binary
+  for the log header.
+- Exit-code taxonomy: `0` success, `1` partial chapter failure, `2` usage,
+  `3` network, `4` extraction, `5` cache, `6` EPUB write, `7` Cloudflare
+  challenge, `101` panic, `130` interrupted.
+
+### Changed
+
+- HTTP errors are classified (DNS / timeout / connect / 404 / 410 / 429 /
+  5xx / Cloudflare) and carry their code; every request is logged with its
+  status, byte count and attempt number.
+- Chapter-list pagination records why it stopped short: declared-page stall
+  (`PF-SITE-PAGESTALL`), a failed list page (`PF-SITE-LISTPAGE`), or the
+  `--max-pages` cap (`PF-SITE-MAXPAGES`).
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

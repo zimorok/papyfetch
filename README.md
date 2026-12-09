@@ -39,8 +39,9 @@ plugins, no external binaries: one Rust program.
    emphasis.
 6. **EPUB assembly** — cover page, title page, inline table of contents, one
    XHTML file per chapter, optional volume grouping, deterministic UUID.
-   Built with `epub-builder` and its pure-Rust zip backend — nothing external
-   is shelled out.
+   Hand-rolled streaming writer on the pure-Rust `zip` crate — every entry is
+   compressed and flushed to disk as it is produced, so peak memory stays flat
+   regardless of book length. Nothing external is shelled out.
 
 ## Build
 

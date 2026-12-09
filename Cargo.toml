@@ -1,6 +1,6 @@
 [package]
 name = "papyfetch"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Paste a novel URL, get an EPUB. Generic crawler, pure Rust."
 license = "MIT"
@@ -16,7 +16,6 @@ chardetng = "1"
 clap = { version = "4.6", features = ["derive"] }
 ego-tree = "0.11"
 encoding_rs = "0.8"
-epub-builder = { version = "0.8", default-features = false, features = ["zip-library"] }
 redb = "5.0"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = [
@@ -35,6 +34,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "v5"] }
+zip = { version = "6", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [profile.release]
 lto = true

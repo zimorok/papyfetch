@@ -26,23 +26,12 @@ pub struct Chapter {
     pub volume: Option<String>,
 }
 
-/// A downloaded + cleaned chapter body (XHTML `<p>…</p>` fragments).
-#[derive(Debug, Clone)]
-pub struct ChapterBody {
-    pub html: String,
-}
-
-/// Everything needed to assemble the EPUB.
+/// Everything needed to assemble the EPUB. Chapter bodies are deliberately
+/// not held here: they spill to a [`crate::spool::Spool`] as each download
+/// completes, so a long novel never keeps thousands of bodies in RAM at once.
 #[derive(Debug, Clone)]
 pub struct Book {
     pub info: NovelInfo,
     pub cover: Option<(Vec<u8>, String)>, // (bytes, mime)
     pub chapters: Vec<Chapter>,
-    pub bodies: Vec<Option<ChapterBody>>,
-}
-
-impl Book {
-    pub fn completed_count(&self) -> usize {
-        self.bodies.iter().filter(|b| b.is_some()).count()
-    }
 }

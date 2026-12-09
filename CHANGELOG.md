@@ -14,6 +14,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.0] - 2026-12-10
+
+### Changed
+
+- **EPUB assembly rewritten as a streaming writer.** `epub-builder` (which
+  buffered the entire package in RAM behind a private zip backend) is gone;
+  `src/epub.rs` now drives `zip::ZipWriter` directly behind a 64 KB write
+  buffer (the zip crate does no internal buffering — without it every small
+  deflate chunk became its own `WriteFile` syscall). Chapter bodies are read
+  from the on-disk spool one at a time and written straight into the archive;
+  the four package documents are rendered one at a time and dropped. Peak
+  memory during EPUB writing no longer scales with book length.
+- **Chapter spool is a single append-only temp file.** One file per chapter
+  cost ~1 s of kernel time per 1,500-chapter run (NTFS create/delete churn);
+  appending to one file and seeking back by recorded offset cuts that to
+  ~0.03 s (microbenchmark). Spooled bodies are freed from RAM as soon as each
+  download completes.
+- **Dependency diet:** `epub-builder` (+ `zopfli`, `chrono`, `time`, and its
+  transitive tree) replaced by `zip` with only the `deflate-flate2-zlib-rs`
+  feature. Release binary shrinks ~430 KB; the `time`/`chrono` crates are no
+  longer compiled at all.
+- **CPU:** compression now uses the `zlib-rs` backend (vectorised deflate),
+  and escaping avoids allocation entirely for strings with no special
+  characters (`Cow`-based single-pass escapers).
+
+### Added
+
+- **Deterministic zip timestamps:** every entry in a run shares one captured
+  UTC stamp, replacing 0.3.0's per-entry wall-clock stamps (which spread
+  across seconds and broke byte-reproducibility). Re-running over the same
+  input now produces byte-identical EPUBs apart from that stamp.
+- Byte-exact fidelity tests for the hand-rolled package writer: entry order,
+  manifest/spine/guide format, `upon` template whitespace debris, NCX
+  playOrder nesting, nav `<ol>`/`<ul>` output, and the missing-content
+  fallback — all verified against a real 0.3.0 artifact (1,507/1,507 entries
+  byte-identical after the change).
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

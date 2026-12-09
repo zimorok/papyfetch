@@ -87,13 +87,21 @@ fn is_nonprintable(c: char) -> bool {
 }
 
 /// Port `clean_text`: trim, drop non-printables, escape `<` and `>`.
+/// One pass over the trimmed slice — a single allocation instead of three.
 fn clean_text(text: &str) -> String {
-    let cleaned: String = text
-        .trim()
-        .chars()
-        .filter(|c| !is_nonprintable(*c))
-        .collect();
-    cleaned.replace('<', "&lt;").replace('>', "&gt;")
+    let trimmed = text.trim();
+    let mut out = String::with_capacity(trimmed.len());
+    for c in trimmed.chars() {
+        if is_nonprintable(c) {
+            continue;
+        }
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn is_heading(name: &str) -> bool {
@@ -161,8 +169,8 @@ fn extract_paragraphs<'a>(nodes: &[NodeRef<'a, Node>], base: &Url, out: &mut Vec
                 let Some(el) = ElementRef::wrap(*child) else {
                     continue;
                 };
-                let name = el.value().name().to_string();
-                if BAD_TAGS.contains(&name.as_str()) {
+                let name = el.value().name();
+                if BAD_TAGS.contains(&name) {
                     continue;
                 }
                 if bad_css().is_some_and(|sel| sel.matches(&el)) {
@@ -199,8 +207,8 @@ fn extract_paragraphs<'a>(nodes: &[NodeRef<'a, Node>], base: &Url, out: &mut Vec
                 let mut inner: Vec<String> = Vec::new();
                 extract_paragraphs(&child_nodes, base, &mut inner);
                 let content = inner.join(" ");
-                let is_block = BLOCK_TAGS.contains(&name.as_str());
-                let is_plain = PLAIN_TAGS.contains(&name.as_str());
+                let is_block = BLOCK_TAGS.contains(&name);
+                let is_plain = PLAIN_TAGS.contains(&name);
                 if is_block {
                     out.push(SEP.to_string());
                 }

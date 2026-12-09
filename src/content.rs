@@ -44,7 +44,26 @@ pub fn find_body<'a>(html: &'a Html, family: Option<&Family>) -> Option<ElementR
 fn first_with_text<'a>(html: &'a Html, sel: &str, min_chars: usize) -> Option<ElementRef<'a>> {
     let selector = Selector::parse(sel).ok()?;
     html.select(&selector)
-        .find(|el| el.text().collect::<String>().chars().count() >= min_chars)
+        .find(|el| has_at_least_text(el, min_chars))
+}
+
+/// True when `el`'s text reaches `min_chars` characters. Counts in place over
+/// the borrowed text fragments (no intermediate `String`) and short-circuits
+/// the moment the bar is met — the hot path for every candidate container.
+fn has_at_least_text(el: &ElementRef, min_chars: usize) -> bool {
+    let mut n = 0usize;
+    for frag in el.text() {
+        n += frag.chars().count();
+        if n >= min_chars {
+            return true;
+        }
+    }
+    false
+}
+
+/// Total character count of `el`'s text, counted in place (no `String`).
+fn text_len(el: &ElementRef) -> usize {
+    el.text().map(|t| t.chars().count()).sum()
 }
 
 /// Last resort: rank candidate containers by text mass minus link text,
@@ -65,15 +84,15 @@ fn density_scan<'a>(html: &'a Html) -> Option<ElementRef<'a>> {
         if penalty.is_match(&sig) {
             continue;
         }
-        let text_len = el.text().collect::<String>().chars().count();
-        if text_len < 200 {
+        let tl = text_len(&el);
+        if tl < 200 {
             continue;
         }
         let link_len: usize = el
             .select(&a_sel)
-            .map(|a| a.text().collect::<String>().chars().count())
+            .map(|a| a.text().map(|t| t.chars().count()).sum::<usize>())
             .sum();
-        let score = text_len.saturating_sub(link_len);
+        let score = tl.saturating_sub(link_len);
         if score < 200 {
             continue;
         }
@@ -171,5 +190,18 @@ mod tests {
             &el.html()[..el.html().len().min(120)]
         );
         assert!(!text.contains("site footer"), "footer leaked into body");
+    }
+
+    #[test]
+    fn has_at_least_text_counts_without_allocating() {
+        let html = Html::parse_document(r#"<div><p>abcdef</p></div>"#);
+        let el = html
+            .select(&Selector::parse("div").unwrap())
+            .next()
+            .unwrap();
+        assert!(has_at_least_text(&el, 6));
+        assert!(has_at_least_text(&el, 5));
+        assert!(!has_at_least_text(&el, 7));
+        assert_eq!(text_len(&el), 6);
     }
 }

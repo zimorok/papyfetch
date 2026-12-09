@@ -13,9 +13,9 @@
 //! accumulating in a capped in-memory mirror so error reporting still works
 //! (`--no-log` runs in this mode from the start).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -281,11 +281,11 @@ pub struct InitOpts {
 }
 
 struct Inner {
-    file: Mutex<Option<File>>,
+    file: Mutex<Option<BufWriter<File>>>,
     path: Option<PathBuf>,
     header: String,
     started: Instant,
-    mem: Mutex<Vec<String>>,
+    mem: Mutex<VecDeque<String>>,
     codes: Mutex<BTreeMap<String, usize>>,
     first_error: Mutex<Option<String>>,
     epub: Mutex<Option<(PathBuf, u64)>>,
@@ -326,7 +326,7 @@ impl RunLog {
             Ok(p) => match OpenOptions::new().write(true).create_new(true).open(&p) {
                 Ok(f) => {
                     path = Some(p);
-                    file = Some(f);
+                    file = Some(BufWriter::new(f));
                 }
                 Err(e) => eprintln!("warn: run log unavailable: {e}"),
             },
@@ -339,7 +339,7 @@ impl RunLog {
                 path,
                 header,
                 started: Instant::now(),
-                mem: Mutex::new(Vec::new()),
+                mem: Mutex::new(VecDeque::new()),
                 codes: Mutex::new(BTreeMap::new()),
                 first_error: Mutex::new(None),
                 epub: Mutex::new(None),
@@ -368,7 +368,7 @@ impl RunLog {
                 path: None,
                 header: String::new(),
                 started: Instant::now(),
-                mem: Mutex::new(Vec::new()),
+                mem: Mutex::new(VecDeque::new()),
                 codes: Mutex::new(BTreeMap::new()),
                 first_error: Mutex::new(None),
                 epub: Mutex::new(None),
@@ -390,23 +390,22 @@ impl RunLog {
     fn mem_push(&self, line: String) {
         if let Ok(mut mem) = self.inner.mem.lock() {
             if mem.len() >= MEM_CAP {
-                mem.remove(0);
+                mem.pop_front();
             }
-            mem.push(line);
+            mem.push_back(line);
         }
     }
 
     fn write_raw(&self, body: &str) {
         let ts = time_of_day(now_millis());
         let line = format!("[{ts}] {body}");
-        self.mem_push(line.clone());
         if let Ok(mut guard) = self.inner.file.lock()
             && let Some(f) = guard.as_mut()
         {
             let _ = f.write_all(line.as_bytes());
             let _ = f.write_all(b"\n");
-            let _ = f.flush();
         }
+        self.mem_push(line);
     }
 
     /// Panic-safe write: never blocks on a lock the panicking thread holds.
@@ -467,6 +466,18 @@ impl RunLog {
                 };
                 self.write_raw(&format!("         caused by: {s}"));
             }
+        }
+        // Errors must survive a hard crash, so flush now rather than waiting
+        // for the next phase boundary or the end-of-run summary.
+        self.flush_file();
+    }
+
+    /// Flush the buffered log file (best effort).
+    fn flush_file(&self) {
+        if let Ok(mut guard) = self.inner.file.lock()
+            && let Some(f) = guard.as_mut()
+        {
+            let _ = f.flush();
         }
     }
 
@@ -532,7 +543,12 @@ impl RunLog {
             return clip(&all, n);
         }
         if let Ok(mem) = self.inner.mem.lock() {
-            return clip(&mem.join("\n"), n);
+            let joined = mem
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return clip(&joined, n);
         }
         String::new()
     }
@@ -591,7 +607,6 @@ impl RunLog {
         {
             let _ = f.write_all(line.as_bytes());
             let _ = f.write_all(b"\n");
-            let _ = f.flush();
         }
     }
 }

@@ -70,17 +70,6 @@ impl Cache {
         Ok(table.get(url)?.map(|g| g.value().to_string()))
     }
 
-    /// Store a cleaned chapter atomically.
-    pub fn put(&self, url: &str, html: &str) -> Result<()> {
-        let txn = self.db.begin_write()?;
-        {
-            let mut table = txn.open_table(CHAPTERS)?;
-            table.insert(url, html)?;
-        }
-        txn.commit()?;
-        Ok(())
-    }
-
     /// Try to become the sole fetcher of `url`.
     ///
     /// Returns `true` when acquired (fresh claim or a stale one was stolen),
@@ -112,6 +101,21 @@ impl Cache {
         {
             let mut table = txn.open_table(CLAIMS)?;
             table.remove(url)?;
+        }
+        txn.commit()?;
+        Ok(())
+    }
+
+    /// Store a chapter and drop its claim in a single write transaction: one
+    /// fsync instead of two, and the store + release are atomic (a crash
+    /// between them can no longer leave a held claim with a stored result).
+    pub fn store_and_release(&self, url: &str, html: &str) -> Result<()> {
+        let txn = self.db.begin_write()?;
+        {
+            let mut table = txn.open_table(CHAPTERS)?;
+            table.insert(url, html)?;
+            let mut claims = txn.open_table(CLAIMS)?;
+            let _ = claims.remove(url)?;
         }
         txn.commit()?;
         Ok(())
@@ -210,15 +214,15 @@ mod tests {
     }
 
     #[test]
-    fn put_get_roundtrip_and_len() {
+    fn store_get_roundtrip_and_len() {
         let tc = tmp_cache();
         let cache = tc.c();
         assert_eq!(cache.len().unwrap(), 0);
         cache
-            .put("https://x.test/n/chapter-1", "<p>hello</p>")
+            .store_and_release("https://x.test/n/chapter-1", "<p>hello</p>")
             .unwrap();
         cache
-            .put("https://x.test/n/chapter-2", "<p>second</p>")
+            .store_and_release("https://x.test/n/chapter-2", "<p>second</p>")
             .unwrap();
         assert_eq!(cache.len().unwrap(), 2);
         assert_eq!(
@@ -228,12 +232,14 @@ mod tests {
         assert_eq!(cache.get("https://x.test/missing").unwrap(), None);
         // Overwrite is atomic and visible.
         cache
-            .put("https://x.test/n/chapter-1", "<p>updated</p>")
+            .store_and_release("https://x.test/n/chapter-1", "<p>updated</p>")
             .unwrap();
         assert_eq!(
             cache.get("https://x.test/n/chapter-1").unwrap().as_deref(),
             Some("<p>updated</p>")
         );
+        // store_and_release also drops the claim, so it is re-acquirable.
+        assert!(cache.claim("https://x.test/n/chapter-1").unwrap());
     }
 
     #[test]

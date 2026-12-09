@@ -23,6 +23,7 @@ mod model;
 mod net;
 mod report;
 mod site;
+mod spool;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -36,7 +37,7 @@ use url::Url;
 
 use cache::Cache;
 use log::RunLog;
-use model::{Book, Chapter, ChapterBody, NovelInfo};
+use model::{Book, Chapter, NovelInfo};
 use net::Fetcher;
 use site::Family;
 
@@ -419,16 +420,26 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         args.concurrency,
         args.rate
     );
-    let mut bodies: Vec<Option<ChapterBody>> = vec![None; chapter_list.len()];
+    // Chapter bodies spill to a temp spool as each download completes instead
+    // of accumulating in RAM — the dominant memory win for long novels.
+    let spool = Arc::new(spool::Spool::create().context("[PF-EPUB-SPOOL] create chapter spool")?);
+    let mut ok_count = 0usize;
     let mut failed = 0usize;
-    let mut set: JoinSet<(usize, Result<String>)> = JoinSet::new();
+    let mut set: JoinSet<(usize, Result<()>)> = JoinSet::new();
     for (i, ch) in chapter_list.iter().enumerate() {
         let fetcher = fetcher.clone();
         let ch = ch.clone();
         let cache = cache.clone();
+        let spool = spool.clone();
         let verbose = args.verbose;
         set.spawn(async move {
-            let r = download_clean(&fetcher, &ch, family, cache.as_deref(), verbose).await;
+            let r = download_clean(&fetcher, &ch, family, cache.as_deref(), verbose)
+                .await
+                .and_then(|body| {
+                    spool
+                        .write(i, &body)
+                        .with_context(|| format!("[PF-EPUB-SPOOL] spool chapter {}", i + 1))
+                });
             (i, r)
         });
     }
@@ -453,8 +464,8 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         };
         done += 1;
         match r {
-            Ok(html_body) => {
-                bodies[i] = Some(ChapterBody { html: html_body });
+            Ok(()) => {
+                ok_count += 1;
                 run.note_ok();
             }
             Err(e) => {
@@ -492,7 +503,6 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         info,
         cover,
         chapters: chapter_list,
-        bodies,
     };
     if let Some(folder) = args.folder.as_deref() {
         std::fs::create_dir_all(folder).with_context(|| {
@@ -518,7 +528,7 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         );
     }
     run.phase("EPUB", &format!("writing {}", out.display()));
-    epub::build_epub(&book, &out)
+    epub::build_epub(&book, &spool, &out)
         .with_context(|| format!("[PF-EPUB-WRITE] write {}", out.display()))?;
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     run.set_epub(&out, size);
@@ -526,7 +536,7 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         "OK wrote {} ({} bytes; {}/{} chapters ok, {} failed) in {:.0}s",
         out.display(),
         size,
-        book.completed_count(),
+        ok_count,
         book.chapters.len(),
         failed,
         started.elapsed().as_secs_f64()
@@ -534,7 +544,7 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
     if failed > 0 {
         eprintln!(
             "   re-run to retry; pass --cache <path> to keep the {} successful chapters",
-            book.completed_count()
+            ok_count
         );
         // Non-zero exit so orchestrators (scripts, server mode) can detect
         // partial failures even though the EPUB was still written.
@@ -616,9 +626,8 @@ async fn download_clean(
         }
     };
     cache
-        .put(&ch.url, &body)
+        .store_and_release(&ch.url, &body)
         .with_context(|| format!("[PF-CACHE-IO] store {}", ch.url))?;
-    let _ = cache.release(&ch.url);
     if verbose {
         eprintln!("   cached: {}", ch.title);
     }

@@ -1,6 +1,6 @@
 # papyfetch
 
-[![version 0.1.0](https://img.shields.io/badge/version-0.1.0-blue)](CHANGELOG.md)
+[![version 0.2.0](https://img.shields.io/badge/version-0.2.0-blue)](CHANGELOG.md)
 
 **Paste a novel URL, get an EPUB.**
 
@@ -72,7 +72,7 @@ directory.
 | `--rate <RPS>` | Requests per second per origin (default: 2) |
 | `--from <N>` / `--to <N>` | Chapter range, 1-based, inclusive |
 | `--dry-run` | Print detected metadata + full chapter list; download nothing |
-| `--cache <DIR>` | Cache cleaned chapters per URL; re-runs skip finished work |
+| `--cache <PATH>` | Embedded redb cache file (ACID, single file); re-runs skip finished work. Pointing it at an old cache *directory* migrates it automatically |
 | `--no-cover` | Skip the cover |
 | `--encoding <NAME>` | Force a charset (e.g. `gbk`), overriding detection |
 | `--max-pages <N>` | Cap chapter-list pagination pages (default: 100; 0 = unlimited) |
@@ -99,10 +99,14 @@ papyfetch --encoding gbk "<novel URL>"
 - **Start with `--dry-run`.** It validates the chapter count against the
   site's own declared total, and lets you check order and titles before a
   long download.
-- **Use `--cache` for long books.** Cleaned chapters are written per URL as
-  they finish, so an interrupted run — or chapters that fail with HTTP 429 —
-  can be completed by re-running the exact same command; only the missing
-  ones are fetched.
+- **Use `--cache` for long books.** Cleaned chapters are stored in a single
+  embedded redb file (atomic writes — no partial chapters) as they finish, so
+  an interrupted run — or chapters that fail with HTTP 429 — can be completed
+  by re-running the exact same command; only the missing ones are fetched.
+  Concurrent runs sharing one cache also coordinate per URL: when two users
+  fetch the same novel, only one process hits the site and the other takes
+  the stored result. A pre-0.2 cache *directory* passed to `--cache` is
+  migrated into the database file automatically.
 - **Be polite with `--rate`.** The 2 req/s default is safe on most sites.
   Some (the freewebnovel family) start answering 429 above ~3 req/s, and the
   retry backoff makes "fast" runs slower than polite ones.
@@ -156,7 +160,7 @@ is ~10 lines of inert data in `src/site.rs`, no code.
 
 ## Versioning
 
-Current version: **0.1.0** — history in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.2.0** — history in [CHANGELOG.md](CHANGELOG.md).
 The version in `Cargo.toml` is the single source of truth; the binary
 reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
 

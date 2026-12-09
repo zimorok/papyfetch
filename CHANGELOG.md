@@ -14,6 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.2.0] - 2026-12-09
+
+### Added
+
+- redb-backed chapter cache (`--cache`): one embedded, ACID database file
+  replaces the per-chapter hash-named file cache — atomic writes, no
+  partial-file corruption, ~20x faster cache writes in a 1,496-chapter
+  benchmark.
+- Cross-process single flight: concurrent papyfetch processes sharing a
+  cache coordinate per URL with TTL claims; duplicates wait for the stored
+  result instead of refetching.
+- Automatic legacy migration: `--cache <dir>` pointing at a pre-0.2 cache
+  directory imports its chapters into `<dir>/cache.redb`.
+
+### Fixed
+
+- Partial chapter failures now exit with code 1 (the EPUB is still written),
+  so scripts and server-mode orchestrators can detect them.
+
 ## [0.1.0] - 2026-12-09
 
 Initial release.

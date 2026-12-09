@@ -4,8 +4,10 @@
 //! (JSON-LD / family / OpenGraph / generic) -> collect the chapter list
 //! (family selector or generic link scoring, with pagination) -> download +
 //! clean chapters concurrently -> assemble the EPUB. Cleaned chapters are
-//! cached on disk so a re-run after a failure resumes instead of refetching.
+//! cached in an embedded redb file so a re-run after a failure resumes
+//! instead of refetching, and concurrent processes single-flight shared URLs.
 
+mod cache;
 mod chapters;
 mod clean;
 mod content;
@@ -16,7 +18,7 @@ mod site;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -24,6 +26,7 @@ use scraper::Html;
 use tokio::task::JoinSet;
 use url::Url;
 
+use cache::Cache;
 use model::{Book, Chapter, ChapterBody, NovelInfo};
 use net::Fetcher;
 use site::Family;
@@ -71,7 +74,9 @@ struct Args {
     #[arg(long)]
     no_cover: bool,
 
-    /// Cache cleaned chapters here; re-runs skip completed work.
+    /// Cache cleaned chapters in this embedded redb file; re-runs skip
+    /// completed work. An existing directory is treated as a legacy (<=0.1)
+    /// cache dir: the db goes to <dir>/cache.redb and old files are imported.
     #[arg(long)]
     cache: Option<PathBuf>,
 
@@ -186,6 +191,30 @@ async fn main() -> Result<()> {
         }
     };
 
+    let cache: Option<Arc<Cache>> = match args.cache.as_deref() {
+        None => None,
+        Some(p) => {
+            let (db_path, legacy_dir) = if p.is_dir() {
+                (p.join("cache.redb"), Some(p.to_path_buf()))
+            } else {
+                (p.to_path_buf(), None)
+            };
+            let c = Arc::new(Cache::open(&db_path)?);
+            if let Some(dir) = legacy_dir {
+                let n = c.import_legacy(&chapter_list, &dir)?;
+                if n > 0 {
+                    eprintln!("-> migrated {n} chapters from legacy file cache");
+                }
+            }
+            eprintln!(
+                "-> cache: {} ({} chapters stored)",
+                db_path.display(),
+                c.len()?
+            );
+            Some(c)
+        }
+    };
+
     eprintln!(
         "-> downloading {} chapters (concurrency {}, rate {} req/s)…",
         chapter_list.len(),
@@ -198,7 +227,7 @@ async fn main() -> Result<()> {
     for (i, ch) in chapter_list.iter().enumerate() {
         let fetcher = fetcher.clone();
         let ch = ch.clone();
-        let cache = args.cache.clone();
+        let cache = cache.clone();
         let verbose = args.verbose;
         set.spawn(async move {
             let r = download_clean(&fetcher, &ch, family, cache.as_deref(), verbose).await;
@@ -254,7 +283,7 @@ async fn main() -> Result<()> {
     );
     if failed > 0 {
         eprintln!(
-            "   re-run to retry; pass --cache <dir> to keep the {} successful chapters",
+            "   re-run to retry; pass --cache <path> to keep the {} successful chapters",
             book.completed_count()
         );
         // Non-zero exit so orchestrators (scripts, server mode) can detect
@@ -265,22 +294,68 @@ async fn main() -> Result<()> {
 }
 
 /// Fetch one chapter, find its content container, clean it.
+///
+/// With a cache: check -> claim -> fetch -> store -> release. When another
+/// process holds a fresh claim for the same URL, wait for its stored result
+/// instead of duplicating the request (cross-process single flight).
 async fn download_clean(
     fetcher: &Fetcher,
     ch: &Chapter,
     family: Option<&'static Family>,
-    cache: Option<&Path>,
+    cache: Option<&Cache>,
     verbose: bool,
 ) -> Result<String> {
-    if let Some(dir) = cache {
-        let path = cache_path(dir, &ch.url);
-        if let Ok(html) = std::fs::read_to_string(&path) {
-            if verbose {
-                eprintln!("   cache hit: {}", ch.title);
+    let Some(cache) = cache else {
+        return fetch_clean(fetcher, ch, family).await;
+    };
+    if let Some(html) = cache.get(&ch.url)? {
+        if verbose {
+            eprintln!("   cache hit: {}", ch.title);
+        }
+        return Ok(html);
+    }
+    let mut owned = cache.claim(&ch.url)?;
+    if !owned {
+        // Someone else is fetching it: poll for their result, stealing the
+        // claim if their process dies (claim goes stale past the TTL).
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(240);
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Some(html) = cache.get(&ch.url)? {
+                if verbose {
+                    eprintln!("   cache hit (another user fetched it): {}", ch.title);
+                }
+                return Ok(html);
             }
-            return Ok(html);
+            if cache.claim(&ch.url)? {
+                owned = true;
+                break;
+            }
         }
     }
+    let body = match fetch_clean(fetcher, ch, family).await {
+        Ok(b) => b,
+        Err(e) => {
+            if owned {
+                let _ = cache.release(&ch.url);
+            }
+            return Err(e);
+        }
+    };
+    cache.put(&ch.url, &body)?;
+    let _ = cache.release(&ch.url);
+    if verbose {
+        eprintln!("   cached: {}", ch.title);
+    }
+    Ok(body)
+}
+
+/// Fetch one chapter page, extract and clean its story text.
+async fn fetch_clean(
+    fetcher: &Fetcher,
+    ch: &Chapter,
+    family: Option<&'static Family>,
+) -> Result<String> {
     let page = fetcher.fetch(&ch.url).await?;
     // Relative image URLs on the chapter must resolve against the chapter's
     // own (possibly redirected) URL, not the landing page.
@@ -293,18 +368,7 @@ async fn download_clean(
     if body.trim().is_empty() {
         bail!("content container produced no text");
     }
-    if let Some(dir) = cache {
-        let _ = std::fs::create_dir_all(dir);
-        let _ = std::fs::write(cache_path(dir, &ch.url), &body);
-    }
     Ok(body)
-}
-
-fn cache_path(dir: &Path, url: &str) -> PathBuf {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    url.hash(&mut h);
-    dir.join(format!("{:016x}.html", h.finish()))
 }
 
 fn default_output(title: &str) -> PathBuf {

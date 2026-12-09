@@ -164,6 +164,14 @@ Current version: **0.2.0** — history in [CHANGELOG.md](CHANGELOG.md).
 The version in `Cargo.toml` is the single source of truth; the binary
 reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
 
+Versioning rules (x.y.z):
+
+- **z** (patch) — bumped for any minor improvement: bug fixes, small
+  tweaks, documentation, dependency updates.
+- **y** (minor) — bumped for any major improvement: new features or
+  significant reworks (e.g. 0.1.0 → 0.2.0 for the redb cache).
+- **x** (major) — reserved for breaking changes to the CLI or output.
+
 ## License
 
 MIT

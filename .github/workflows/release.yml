@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and attach to its GitHub release"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -26,6 +32,8 @@ jobs:
             name: papyfetch-macos-aarch64
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -41,6 +49,7 @@ jobs:
       - name: Stage and upload to GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         shell: bash
         run: |
           mkdir -p staged
@@ -48,4 +57,8 @@ jobs:
             *windows*) cp "target/${{ matrix.target }}/release/papyfetch.exe" "staged/${{ matrix.name }}.exe" ;;
             *)         cp "target/${{ matrix.target }}/release/papyfetch"     "staged/${{ matrix.name }}" ;;
           esac
-          gh release upload "${{ github.ref_name }}" staged/* --clobber
+          # `gh release upload` fails when the release does not exist yet, so
+          # create it on first arrival. The three matrix jobs race; a lost
+          # "release already exists" error is fine — the winner created it.
+          gh release create "$TAG" --title "$TAG" --generate-notes >/dev/null 2>&1 || true
+          gh release upload "$TAG" staged/* --clobber

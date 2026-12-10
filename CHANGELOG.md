@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.2] - 2026-12-10
+
+### Changed
+
+- Release asset filenames now carry the version number:
+  `papyfetch-<version>-<platform>` (e.g. `papyfetch-0.4.2-linux-x86_64`,
+  `papyfetch-0.4.2-windows-x86_64.exe`), instead of `papyfetch-<platform>`.
+- `cargo fmt` applied to the GUI modules; no behavior change.
+
 ## [0.4.1] - 2026-12-10
 
 ### Added

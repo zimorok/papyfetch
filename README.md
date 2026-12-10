@@ -1,6 +1,6 @@
 # papyfetch
 
-[![version 0.4.1](https://img.shields.io/badge/version-0.4.1-blue)](CHANGELOG.md)
+[![version 0.4.2](https://img.shields.io/badge/version-0.4.2-blue)](CHANGELOG.md)
 
 **Paste a novel URL, get an EPUB.**
 
@@ -266,7 +266,7 @@ Remaining:
 
 ## Versioning
 
-Current version: **0.4.1** — history in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.4.2** — history in [CHANGELOG.md](CHANGELOG.md).
 The version in `Cargo.toml` is the single source of truth; the binary
 reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
 

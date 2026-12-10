@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::Path;
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::log::{self, InitOpts, ProgressEvent, RunLog};
-use crate::{default_cache_path, run_with_log, Args};
+use crate::{Args, default_cache_path, run_with_log};
 
 /// The single-page UI, embedded into the binary at compile time.
 const GUI_HTML: &str = include_str!("gui.html");
@@ -72,7 +72,9 @@ pub(crate) async fn serve(port: u16, no_open: bool) -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
-            anyhow::bail!("port {port} is held by another program (use --port to pick a different one)");
+            anyhow::bail!(
+                "port {port} is held by another program (use --port to pick a different one)"
+            );
         }
     };
 
@@ -112,7 +114,8 @@ fn probe_papyfetch(port: u16) -> bool {
         return false;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(750)));
-    let req = format!("GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    let req =
+        format!("GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     if stream.write_all(req.as_bytes()).is_err() {
         return false;
     }
@@ -271,8 +274,10 @@ async fn job_events(State(state): State<AppState>, Path(id): Path<String>) -> Re
             loop {
                 match live.recv().await {
                     Ok(ev) => {
-                        let terminal =
-                            matches!(ev, ProgressEvent::Done { .. } | ProgressEvent::Failed { .. });
+                        let terminal = matches!(
+                            ev,
+                            ProgressEvent::Done { .. } | ProgressEvent::Failed { .. }
+                        );
                         if !push_event(&tx, ev).await {
                             return;
                         }
@@ -295,7 +300,10 @@ async fn job_events(State(state): State<AppState>, Path(id): Path<String>) -> Re
 /// Send one event as SSE; returns false when the client went away or the event
 /// is terminal (Done/Failed), meaning the stream should close.
 async fn push_event(tx: &mpsc::Sender<Result<Event, Infallible>>, ev: ProgressEvent) -> bool {
-    let terminal = matches!(ev, ProgressEvent::Done { .. } | ProgressEvent::Failed { .. });
+    let terminal = matches!(
+        ev,
+        ProgressEvent::Done { .. } | ProgressEvent::Failed { .. }
+    );
     let data = serde_json::to_string(&ev).unwrap_or_default();
     if tx.send(Ok(Event::default().data(data))).await.is_err() {
         return false;
@@ -306,7 +314,11 @@ async fn push_event(tx: &mpsc::Sender<Result<Event, Infallible>>, ev: ProgressEv
 /// Final result of a job (the success card data), or a running marker.
 async fn job_result(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let Some(run) = get_run(&state, &id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown job" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "unknown job" })),
+        )
+            .into_response();
     };
     match run.result() {
         Some(r) => (
@@ -352,7 +364,11 @@ async fn job_download(State(state): State<AppState>, Path(id): Path<String>) -> 
         return StatusCode::NOT_FOUND.into_response();
     };
     let Some(result) = run.result() else {
-        return (StatusCode::CONFLICT, Json(json!({ "error": "job not finished" }))).into_response();
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "job not finished" })),
+        )
+            .into_response();
     };
     let path = &result.epub_path;
     if !path.exists() {

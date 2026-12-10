@@ -809,8 +809,7 @@ impl Args {
 /// Platform data directory for the shared GUI chapter cache (no `dirs` crate).
 pub(crate) fn default_cache_path() -> PathBuf {
     let candidate: Option<PathBuf> = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|d| Path::new(&d).join("papyfetch").join("cache.redb"))
+        std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("papyfetch").join("cache.redb"))
     } else if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| {
             Path::new(&h)

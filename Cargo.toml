@@ -1,6 +1,6 @@
 [package]
 name = "papyfetch"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "Paste a novel URL, get an EPUB. Generic crawler, pure Rust."
 license = "MIT"

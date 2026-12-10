@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>papyfetch — URL → EPUB</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --panel2:#1c2330; --border:#2a3342;
+    --text:#e6edf3; --muted:#8b98a9; --accent:#3fb965; --accent2:#2f81f7;
+    --warn:#d29922; --err:#f0616d; --info:#7d8ca3;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--text);
+    font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    min-height:100vh;
+  }
+  .wrap{max-width:880px;margin:0 auto;padding:32px 20px 80px}
+  header{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
+  header h1{font-size:26px;margin:0;letter-spacing:-.5px}
+  header h1 b{color:var(--accent)}
+  header .tag{color:var(--muted);font-size:13px}
+  .sub{color:var(--muted);font-size:13px;margin:0 0 24px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:20px;margin-bottom:18px}
+  label{display:block;font-size:12px;color:var(--muted);margin:0 0 5px;text-transform:uppercase;letter-spacing:.4px}
+  input[type=text],input[type=number]{
+    width:100%;background:var(--panel2);border:1px solid var(--border);color:var(--text);
+    border-radius:8px;padding:11px 12px;font-size:15px;outline:none;
+  }
+  input[type=text]:focus,input[type=number]:focus{border-color:var(--accent2)}
+  .row{display:flex;gap:12px}
+  .row>div{flex:1}
+  .opts{margin-top:14px}
+  .opts summary{cursor:pointer;color:var(--muted);font-size:13px;user-select:none}
+  .opts[open] summary{margin-bottom:12px}
+  button{
+    background:var(--accent);color:#06130a;border:0;border-radius:8px;
+    padding:12px 22px;font-size:15px;font-weight:600;cursor:pointer;
+  }
+  button:hover{filter:brightness(1.08)}
+  button:disabled{opacity:.5;cursor:default}
+  button.ghost{background:transparent;color:var(--muted);border:1px solid var(--border);font-weight:500}
+  button.ghost:hover{color:var(--text);border-color:var(--muted)}
+  .actions{display:flex;gap:10px;align-items:center;margin-top:18px}
+  .status{font-size:13px;color:var(--muted)}
+
+  /* progress */
+  .barwrap{background:var(--panel2);border-radius:999px;height:12px;overflow:hidden;border:1px solid var(--border)}
+  .bar{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),var(--accent2));transition:width .25s ease}
+  .barlabel{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin:8px 0 4px}
+  .barlabel b{color:var(--text)}
+  .console{
+    background:#0a0d12;border:1px solid var(--border);border-radius:8px;
+    font-family:var(--mono);font-size:12.5px;line-height:1.55;
+    height:320px;overflow-y:auto;padding:12px;white-space:pre-wrap;word-break:break-word;
+  }
+  .ll{margin:0 0 1px}
+  .ll .t{color:#5b6675}
+  .ll.phase{color:var(--accent2)}
+  .ll.info{color:var(--info)}
+  .ll.req{color:#5f6f85}
+  .ll.warn{color:var(--warn)}
+  .ll.error{color:var(--err)}
+  .ll.chap{color:var(--text)}
+  .hidden{display:none}
+
+  /* result */
+  .result{display:flex;gap:20px}
+  .cover{width:150px;height:225px;object-fit:cover;border-radius:8px;border:1px solid var(--border);background:var(--panel2);flex:none}
+  .rmeta{flex:1;min-width:0}
+  .rmeta h2{margin:0 0 2px;font-size:21px;line-height:1.25}
+  .rmeta .author{color:var(--muted);margin:0 0 12px;font-size:14px}
+  .synopsis{color:#c3ccd8;font-size:14px;white-space:pre-wrap;margin:0 0 16px;max-height:180px;overflow-y:auto}
+  .stats{display:flex;gap:22px;margin:0 0 18px;flex-wrap:wrap}
+  .stat{font-size:13px;color:var(--muted)}
+  .stat b{display:block;color:var(--text);font-size:19px}
+  .epubline{font-family:var(--mono);font-size:12.5px;color:var(--muted);margin-bottom:16px}
+  .ok{color:var(--accent)} .bad{color:var(--err)}
+
+  /* error */
+  .errcard{border-left:3px solid var(--err)}
+  .errcard .code{font-family:var(--mono);color:var(--err);font-size:13px}
+  .errcard .msg{margin:6px 0 0;color:#c3ccd8}
+  .hint{color:var(--muted);font-size:12.5px;margin-top:14px}
+  a.dl{display:inline-block;text-decoration:none}
+  footer{color:#5b6675;font-size:12px;margin-top:26px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>papy<b>fetch</b></h1>
+    <span class="tag">novel URL → EPUB · generic crawler</span>
+  </header>
+  <p class="sub">Paste a novel landing-page URL. papyfetch detects the site family, collects the chapter list, downloads every chapter and writes a single EPUB. Progress streams live below.</p>
+
+  <!-- ── input ─────────────────────────────────────────── -->
+  <div class="card" id="formCard">
+    <label for="url">Novel URL</label>
+    <input type="text" id="url" placeholder="https://example.com/novel/my-story" spellcheck="false" autofocus>
+    <details class="opts">
+      <summary>Options</summary>
+      <div class="row">
+        <div>
+          <label for="folder">Save folder (optional)</label>
+          <input type="text" id="folder" placeholder="current directory" spellcheck="false">
+        </div>
+        <div>
+          <label for="rate">Rate limit (req/s, 0 = unlimited)</label>
+          <input type="number" id="rate" min="0" step="0.5" value="2">
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <div>
+          <label for="from">First chapter (1-based)</label>
+          <input type="number" id="from" min="1" placeholder="all">
+        </div>
+        <div>
+          <label for="to">Last chapter</label>
+          <input type="number" id="to" min="1" placeholder="all">
+        </div>
+      </div>
+    </details>
+    <div class="actions">
+      <button id="go">Convert to EPUB</button>
+      <span class="status" id="status"></span>
+    </div>
+  </div>
+
+  <!-- ── progress ──────────────────────────────────────── -->
+  <div class="card hidden" id="progCard">
+    <div class="barlabel">
+      <span id="phaseName">Starting…</span>
+      <b id="barLabel">0%</b>
+    </div>
+    <div class="barwrap"><div class="bar" id="bar"></div></div>
+    <div class="barlabel" style="margin-top:10px">
+      <span id="chTitle"></span>
+      <span id="chCounts"></span>
+    </div>
+    <div class="console" id="console"></div>
+  </div>
+
+  <!-- ── result ────────────────────────────────────────── -->
+  <div class="card hidden" id="resultCard">
+    <div class="result">
+      <img class="cover hidden" id="cover" alt="cover">
+      <div class="rmeta">
+        <h2 id="rTitle"></h2>
+        <p class="author" id="rAuthor"></p>
+        <p class="synopsis" id="rSynopsis"></p>
+        <div class="stats">
+          <div class="stat"><b id="rChapters">0</b>chapters</div>
+          <div class="stat"><b id="rOk" class="ok">0</b>downloaded</div>
+          <div class="stat"><b id="rFailed" class="bad">0</b>failed</div>
+        </div>
+        <div class="epubline" id="rEpub"></div>
+        <div class="actions">
+          <a class="dl" id="dl" href="#"><button>⬇ Download EPUB</button></a>
+          <button class="ghost" id="again">New conversion</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── error ─────────────────────────────────────────── -->
+  <div class="card errcard hidden" id="errCard">
+    <div class="code" id="errCode"></div>
+    <p class="msg" id="errMsg"></p>
+    <p class="hint">The full run log is on this machine — see the <code>papyfetch</code> logs folder. You can open a prefilled GitHub issue from the CLI for this error.</p>
+    <div class="actions"><button class="ghost" id="again2">Try another URL</button></div>
+  </div>
+
+  <footer>papyfetch · runs locally on a fixed port · no data leaves your machine except the novel fetches</footer>
+</div>
+
+<script>
+"use strict";
+let es = null;
+let jobId = null;
+const $ = (id) => document.getElementById(id);
+const MAX_LINES = 800;
+
+function ts(){ const d=new Date(); return d.toTimeString().slice(0,8); }
+
+function logLine(cls, text){
+  const c = $("console");
+  const div = document.createElement("div");
+  div.className = "ll " + cls;
+  const t = document.createElement("span");
+  t.className = "t";
+  t.textContent = "[" + ts() + "] ";
+  div.appendChild(t);
+  div.appendChild(document.createTextNode(text));
+  c.appendChild(div);
+  while (c.childElementCount > MAX_LINES) c.removeChild(c.firstChild);
+  c.scrollTop = c.scrollHeight;
+}
+
+function clearUI(){
+  $("console").innerHTML = "";
+  $("bar").style.width = "0%";
+  $("barLabel").textContent = "0%";
+  $("phaseName").textContent = "Starting…";
+  $("chTitle").textContent = "";
+  $("chCounts").textContent = "";
+  $("resultCard").classList.add("hidden");
+  $("errCard").classList.add("hidden");
+  $("progCard").classList.remove("hidden");
+}
+
+function setRunning(on){
+  $("go").disabled = on;
+  $("status").textContent = on ? "working…" : "";
+}
+
+async function startJob(){
+  const url = $("url").value.trim();
+  if (!url){ $("status").textContent = "Enter a novel URL first."; return; }
+  const body = { url };
+  const folder = $("folder").value.trim();
+  if (folder) body.folder = folder;
+  const rate = parseFloat($("rate").value);
+  if (!isNaN(rate)) body.rate = rate;
+  const from = parseInt($("from").value, 10);
+  if (!isNaN(from)) body.from = from;
+  const to = parseInt($("to").value, 10);
+  if (!isNaN(to)) body.to = to;
+
+  clearUI();
+  setRunning(true);
+  try{
+    const res = await fetch("/api/jobs", {
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    jobId = data.id;
+    history.replaceState(null, "", "#job=" + jobId);
+    connect(jobId);
+  }catch(e){
+    setRunning(false);
+    $("progCard").classList.add("hidden");
+    showError("CLIENT", "Could not start the job: " + e.message);
+  }
+}
+
+function connect(id){
+  if (es) es.close();
+  es = new EventSource("/api/jobs/" + id + "/events");
+  es.onmessage = (ev) => {
+    let data;
+    try{ data = JSON.parse(ev.data); }catch(_){ return; }
+    handleEvent(data);
+  };
+  es.onerror = () => { /* EventSource auto-reconnects; terminal events close us */ };
+}
+
+function handleEvent(d){
+  switch(d.type){
+    case "phase":
+      $("phaseName").textContent = d.phase + " — " + d.message;
+      logLine("phase", "▸ " + d.phase + "  " + d.message);
+      break;
+    case "info":
+      logLine(d.message.startsWith("REQ") ? "req" : "info", d.message);
+      break;
+    case "warn":
+      logLine("warn", d.code + "  " + d.message);
+      break;
+    case "error":
+      logLine("error", d.code + "  " + d.message);
+      break;
+    case "chapter": {
+      const pct = d.total > 0 ? Math.round(d.done * 100 / d.total) : 0;
+      $("bar").style.width = pct + "%";
+      $("barLabel").textContent = d.done + "/" + d.total + "  (" + pct + "%)";
+      $("chTitle").textContent = "now: " + d.title;
+      $("chCounts").textContent = d.ok + " ok · " + d.failed + " failed";
+      logLine("chap", "  [" + d.done + "/" + d.total + "] " + d.title);
+      break;
+    }
+    case "done":
+      showResult(d);
+      closeStream();
+      break;
+    case "failed":
+      showError(d.code, d.message);
+      closeStream();
+      break;
+  }
+}
+
+function fmtBytes(n){
+  if (n == null) return "?";
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n/1024).toFixed(1) + " KB";
+  return (n/1048576).toFixed(2) + " MB";
+}
+
+function showResult(d){
+  setRunning(false);
+  $("bar").style.width = "100%";
+  $("barLabel").textContent = "done";
+  $("phaseName").textContent = "Finished";
+  $("resultCard").classList.remove("hidden");
+  $("rTitle").textContent = d.title || "(untitled)";
+  $("rAuthor").textContent = d.author || "Unknown author";
+  $("rSynopsis").textContent = d.synopsis || "No synopsis available.";
+  $("rChapters").textContent = d.chapter_count;
+  $("rOk").textContent = d.ok_count;
+  $("rFailed").textContent = d.failed_count;
+  $("rEpub").textContent = (d.epub_name || "novel.epub") + "  ·  " + fmtBytes(d.epub_bytes);
+  const cover = $("cover");
+  if (d.has_cover){
+    cover.src = "/api/jobs/" + jobId + "/cover";
+    cover.classList.remove("hidden");
+    cover.onerror = () => cover.classList.add("hidden");
+  }else{
+    cover.classList.add("hidden");
+  }
+  $("dl").href = "/api/jobs/" + jobId + "/download";
+  $("dl").download = d.epub_name || "novel.epub";
+}
+
+function showError(code, msg){
+  setRunning(false);
+  $("progCard").classList.remove("hidden");
+  $("errCard").classList.remove("hidden");
+  $("errCode").textContent = code || "ERROR";
+  $("errMsg").textContent = msg || "Unknown error";
+}
+
+function closeStream(){
+  if (es){ es.close(); es = null; }
+}
+
+function resetForm(){
+  closeStream();
+  history.replaceState(null, "", location.pathname);
+  jobId = null;
+  $("progCard").classList.add("hidden");
+  $("resultCard").classList.add("hidden");
+  $("errCard").classList.add("hidden");
+  setRunning(false);
+  $("url").focus();
+}
+
+$("go").addEventListener("click", startJob);
+$("url").addEventListener("keydown", (e) => { if (e.key === "Enter") startJob(); });
+$("again").addEventListener("click", resetForm);
+$("again2").addEventListener("click", resetForm);
+
+// Reconnect to a previous job after a page refresh.
+window.addEventListener("DOMContentLoaded", () => {
+  const m = location.hash.match(/job=([\w-]+)/);
+  if (m){
+    jobId = m[1];
+    clearUI();
+    setRunning(true);
+    $("status").textContent = "reconnecting…";
+    connect(jobId);
+    // If the job is already terminal, the replayed events will settle it.
+    setTimeout(() => {
+      fetch("/api/jobs/" + jobId + "/result").then(r => r.json()).then(j => {
+        if (j && j.status === "done"){ closeStream(); setRunning(false); }
+        else if (j && j.error){ closeStream(); setRunning(false); }
+      }).catch(() => {});
+    }, 1500);
+  }
+});
+</script>
+</body>
+</html>

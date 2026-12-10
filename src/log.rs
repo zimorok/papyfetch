@@ -19,10 +19,12 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, Once, OnceLock};
+use std::sync::{Mutex, Once, RwLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Error;
+use serde::Serialize;
+use tokio::sync::broadcast;
 
 /// Exit-code taxonomy (documented in README "Error reporting").
 pub const EXIT_OK: u8 = 0;
@@ -80,6 +82,7 @@ const COMMIT: &str = env!("PAPYFETCH_COMMIT");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const KEEP_LOGS: usize = 20;
 const MEM_CAP: usize = 500;
+const EVENTS_CAP: usize = 5000;
 
 // ── Timestamps (pure std: epoch → UTC civil date) ────────────────────────
 
@@ -274,6 +277,67 @@ fn prune(dir: &Path, keep: usize) {
 
 // ── RunLog ────────────────────────────────────────────────────────────────
 
+/// A live progress event streamed to the GUI over SSE.
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ProgressEvent {
+    Phase {
+        phase: String,
+        message: String,
+    },
+    Info {
+        message: String,
+    },
+    Warn {
+        code: String,
+        message: String,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+    Chapter {
+        done: usize,
+        total: usize,
+        title: String,
+        ok: usize,
+        failed: usize,
+    },
+    Done {
+        exit_code: u8,
+        title: String,
+        author: String,
+        synopsis: String,
+        chapter_count: usize,
+        ok_count: usize,
+        failed_count: usize,
+        detected_count: usize,
+        has_cover: bool,
+        epub_name: String,
+        epub_bytes: u64,
+    },
+    Failed {
+        code: String,
+        message: String,
+    },
+}
+
+/// The final result of a run, kept for the GUI success card + downloads.
+#[derive(Clone, Debug)]
+pub struct RunResult {
+    pub exit_code: u8,
+    pub title: String,
+    pub author: String,
+    pub synopsis: String,
+    pub chapter_count: usize,
+    pub ok_count: usize,
+    pub failed_count: usize,
+    pub detected_count: usize,
+    pub cover: Option<(Vec<u8>, String)>,
+    pub epub_path: PathBuf,
+    pub epub_bytes: u64,
+}
+
 pub struct InitOpts {
     pub log_dir: Option<PathBuf>,
     pub args_line: String,
@@ -292,6 +356,9 @@ struct Inner {
     ch_ok: AtomicUsize,
     ch_fail: AtomicUsize,
     finished: AtomicBool,
+    events: Mutex<VecDeque<ProgressEvent>>,
+    observer: Mutex<Option<broadcast::Sender<ProgressEvent>>>,
+    result: Mutex<Option<RunResult>>,
 }
 
 #[derive(Clone)]
@@ -299,16 +366,20 @@ pub struct RunLog {
     inner: Arc<Inner>,
 }
 
-static GLOBAL: OnceLock<RunLog> = OnceLock::new();
+static GLOBAL: RwLock<Option<RunLog>> = RwLock::new(None);
 
-/// Store the process-wide log so library modules can record events.
+/// Store the process-wide run log so library modules can record events. The
+/// GUI calls this once per job (it is overwritable), so library progress
+/// always lands in the log of the job currently running.
 pub fn set_global(run: RunLog) {
-    let _ = GLOBAL.set(run);
+    if let Ok(mut g) = GLOBAL.write() {
+        *g = Some(run);
+    }
 }
 
 /// The active run log, if one was initialised (tests: `None`).
-pub fn global() -> Option<&'static RunLog> {
-    GLOBAL.get()
+pub fn global() -> Option<RunLog> {
+    GLOBAL.read().ok().and_then(|g| g.clone())
 }
 
 impl RunLog {
@@ -346,6 +417,9 @@ impl RunLog {
                 ch_ok: AtomicUsize::new(0),
                 ch_fail: AtomicUsize::new(0),
                 finished: AtomicBool::new(false),
+                events: Mutex::new(VecDeque::new()),
+                observer: Mutex::new(None),
+                result: Mutex::new(None),
             }),
         };
         if let Ok(mut f) = run.inner.file.lock()
@@ -375,6 +449,9 @@ impl RunLog {
                 ch_ok: AtomicUsize::new(0),
                 ch_fail: AtomicUsize::new(0),
                 finished: AtomicBool::new(false),
+                events: Mutex::new(VecDeque::new()),
+                observer: Mutex::new(None),
+                result: Mutex::new(None),
             }),
         }
     }
@@ -408,6 +485,22 @@ impl RunLog {
         self.mem_push(line);
     }
 
+    /// Record a progress event for the GUI: keep a bounded copy for replay
+    /// and fan it out to the live observer (SSE), if one is attached.
+    pub(crate) fn emit(&self, ev: ProgressEvent) {
+        if let Ok(mut events) = self.inner.events.lock() {
+            if events.len() >= EVENTS_CAP {
+                events.pop_front();
+            }
+            events.push_back(ev.clone());
+        }
+        if let Ok(obs) = self.inner.observer.lock()
+            && let Some(tx) = obs.as_ref()
+        {
+            let _ = tx.send(ev);
+        }
+    }
+
     /// Panic-safe write: never blocks on a lock the panicking thread holds.
     fn write_panic_safe(&self, text: &str) {
         let mut wrote = false;
@@ -427,19 +520,35 @@ impl RunLog {
 
     pub fn phase(&self, phase: &str, msg: &str) {
         self.write_raw(&format!("{:<6}  {phase}  {msg}", "PHASE"));
+        self.emit(ProgressEvent::Phase {
+            phase: phase.to_string(),
+            message: msg.to_string(),
+        });
     }
 
     pub fn request(&self, url: &str, detail: &str) {
         self.write_raw(&format!("{:<6}  {url} — {detail}", "REQ"));
+        // Stream per-request records to the GUI as well ("getting data"
+        // verbosity: fetches, retries, HTTP statuses).
+        self.emit(ProgressEvent::Info {
+            message: format!("REQ  {url} — {detail}"),
+        });
     }
 
     pub fn info(&self, msg: &str) {
         self.write_raw(&format!("{:<6}  {msg}", "INFO"));
+        self.emit(ProgressEvent::Info {
+            message: msg.to_string(),
+        });
     }
 
     pub fn warn(&self, code: &str, msg: &str) {
         self.record_code(code);
         self.write_raw(&format!("{:<6}  {code}  {msg}", "WARN"));
+        self.emit(ProgressEvent::Warn {
+            code: code.to_string(),
+            message: msg.to_string(),
+        });
     }
 
     /// Record a failure with its code and the full anyhow chain.
@@ -467,6 +576,10 @@ impl RunLog {
                 self.write_raw(&format!("         caused by: {s}"));
             }
         }
+        self.emit(ProgressEvent::Error {
+            code: code.to_string(),
+            message: msg.to_string(),
+        });
         // Errors must survive a hard crash, so flush now rather than waiting
         // for the next phase boundary or the end-of-run summary.
         self.flush_file();
@@ -493,6 +606,83 @@ impl RunLog {
 
     pub fn note_failed(&self) {
         self.inner.ch_fail.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Per-chapter progress for the GUI (streamed live; ignored by the CLI).
+    #[allow(clippy::too_many_arguments)]
+    pub fn chapter_progress(
+        &self,
+        done: usize,
+        total: usize,
+        title: &str,
+        ok: usize,
+        failed: usize,
+    ) {
+        self.emit(ProgressEvent::Chapter {
+            done,
+            total,
+            title: title.to_string(),
+            ok,
+            failed,
+        });
+    }
+
+    /// Attach a live progress observer (the GUI server subscribes to this).
+    pub fn set_observer(&self, tx: broadcast::Sender<ProgressEvent>) {
+        if let Ok(mut o) = self.inner.observer.lock() {
+            *o = Some(tx);
+        }
+    }
+
+    /// Subscribe to live progress events (for the SSE endpoint).
+    pub fn subscribe(&self) -> Option<broadcast::Receiver<ProgressEvent>> {
+        self.inner
+            .observer
+            .lock()
+            .ok()
+            .and_then(|o| o.as_ref().map(|tx| tx.subscribe()))
+    }
+
+    /// All progress events recorded so far (replay for a new SSE client).
+    pub fn events_snapshot(&self) -> Vec<ProgressEvent> {
+        self.inner
+            .events
+            .lock()
+            .map(|e| e.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Store the final run result (read by the GUI for the success card).
+    pub fn set_result(&self, r: RunResult) {
+        if let Ok(mut res) = self.inner.result.lock() {
+            *res = Some(r);
+        }
+    }
+
+    /// The stored run result, if the run completed.
+    pub fn result(&self) -> Option<RunResult> {
+        self.inner.result.lock().ok().and_then(|r| r.clone())
+    }
+
+    /// Emit the terminal Done event from a stored result (GUI job wrapper).
+    pub fn emit_done(&self, r: &RunResult) {
+        self.emit(ProgressEvent::Done {
+            exit_code: r.exit_code,
+            title: r.title.clone(),
+            author: r.author.clone(),
+            synopsis: r.synopsis.clone(),
+            chapter_count: r.chapter_count,
+            ok_count: r.ok_count,
+            failed_count: r.failed_count,
+            detected_count: r.detected_count,
+            has_cover: r.cover.is_some(),
+            epub_name: r
+                .epub_path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            epub_bytes: r.epub_bytes,
+        });
     }
 
     pub fn set_epub(&self, path: &Path, bytes: u64) {
@@ -656,9 +846,12 @@ pub fn install_panic_hook() {
                 .unwrap_or_default();
             let bt = std::backtrace::Backtrace::force_capture();
             let text = format!("PF-RUN-PANIC at {loc}: {msg}\n{bt}");
-            match GLOBAL.get() {
-                Some(run) => run.write_panic_safe(&text),
-                None => eprintln!("{text}"),
+            match GLOBAL.try_read() {
+                Ok(guard) => match guard.as_ref() {
+                    Some(run) => run.write_panic_safe(&text),
+                    None => eprintln!("{text}"),
+                },
+                Err(_) => eprintln!("{text}"),
             }
         }));
     });

@@ -1,0 +1,380 @@
+//! papyfetch GUI — a tiny axum server on a fixed localhost port that serves an
+//! embedded single-page UI and drives the same `run_with_log` pipeline the CLI
+//! uses, streaming progress over Server-Sent Events.
+//!
+//! The page is embedded with `include_str!`, so the binary stays self-contained
+//! and works offline; the UI is opened in the system default browser.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::Path;
+use axum::extract::State;
+use axum::http::{header, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::sync::{broadcast, mpsc};
+use tokio_stream::wrappers::ReceiverStream;
+
+use crate::log::{self, InitOpts, ProgressEvent, RunLog};
+use crate::{default_cache_path, run_with_log, Args};
+
+/// The single-page UI, embedded into the binary at compile time.
+const GUI_HTML: &str = include_str!("gui.html");
+
+/// How many finished/running jobs to keep in memory before pruning the oldest.
+const JOB_HISTORY: usize = 100;
+
+#[derive(Clone)]
+struct AppState {
+    jobs: Arc<Mutex<HashMap<String, Job>>>,
+}
+
+struct Job {
+    run: RunLog,
+    created: Instant,
+}
+
+#[derive(Deserialize)]
+struct JobRequest {
+    url: String,
+    /// Where to write the EPUB (None -> current directory).
+    folder: Option<String>,
+    /// Requests per second (0 = uncapped).
+    rate: Option<f64>,
+    from: Option<usize>,
+    to: Option<usize>,
+}
+
+// ---------------------------------------------------------------------------
+// entry point
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn serve(port: u16, no_open: bool) -> anyhow::Result<()> {
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+        Ok(l) => l,
+        Err(_) => {
+            // The port is taken: if it is an existing papyfetch GUI, reuse it
+            // instead of failing, so a second `papyfetch --gui` just focuses.
+            if probe_papyfetch(port) {
+                let url = format!("http://127.0.0.1:{port}");
+                println!("papyfetch GUI is already running at {url}");
+                if !no_open {
+                    let _ = webbrowser::open(&url);
+                }
+                return Ok(());
+            }
+            anyhow::bail!("port {port} is held by another program (use --port to pick a different one)");
+        }
+    };
+
+    let url = format!("http://127.0.0.1:{port}");
+    println!("papyfetch GUI listening on {url}");
+    if !no_open {
+        match webbrowser::open(&url) {
+            Ok(_) => println!("opened {url} in your default browser"),
+            Err(e) => eprintln!("warn: could not open the browser: {e}"),
+        }
+    }
+
+    let state = AppState {
+        jobs: Arc::new(Mutex::new(HashMap::new())),
+    };
+    log::install_panic_hook();
+    let app = Router::new()
+        .route("/", get(index))
+        .route("/api/ping", get(ping))
+        .route("/api/jobs", post(create_job))
+        .route("/api/jobs/{id}/events", get(job_events))
+        .route("/api/jobs/{id}/result", get(job_result))
+        .route("/api/jobs/{id}/cover", get(job_cover))
+        .route("/api/jobs/{id}/download", get(job_download))
+        .with_state(state);
+
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Detect an already-running papyfetch GUI on `port` by probing /api/ping.
+fn probe_papyfetch(port: u16) -> bool {
+    let Ok(addr) = format!("127.0.0.1:{port}").parse() else {
+        return false;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(750)));
+    let req = format!("GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    if stream.read_to_string(&mut buf).is_err() {
+        return false;
+    }
+    buf.to_lowercase().contains("papyfetch")
+}
+
+// ---------------------------------------------------------------------------
+// handlers
+// ---------------------------------------------------------------------------
+
+/// Serve the embedded UI. `Html` sets `Content-Type: text/html`, so the browser
+/// renders the page instead of showing its source.
+async fn index() -> Html<&'static str> {
+    Html(GUI_HTML)
+}
+
+/// Identity probe used to recognise an existing papyfetch GUI on the port.
+async fn ping() -> &'static str {
+    "papyfetch-gui"
+}
+
+async fn create_job(State(state): State<AppState>, Json(req): Json<JobRequest>) -> Response {
+    let url = req.url.trim().to_string();
+    if url.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "url is required" })),
+        )
+            .into_response();
+    }
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let (tx, _rx) = broadcast::channel::<ProgressEvent>(4096);
+    let run = RunLog::init(InitOpts {
+        log_dir: None,
+        args_line: format!("papyfetch --gui (job {id})"),
+        url: url.clone(),
+    });
+    run.set_observer(tx);
+    // Make this job's log the process-wide target so library-level progress
+    // (retries, pagination, cache hits) streams to this job too.
+    log::set_global(run.clone());
+
+    let args = Args::job(
+        url,
+        req.folder.map(std::path::PathBuf::from),
+        req.rate.unwrap_or(2.0),
+        req.from,
+        req.to,
+        Some(default_cache_path()),
+    );
+
+    {
+        let mut jobs = state.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.insert(
+            id.clone(),
+            Job {
+                run: run.clone(),
+                created: Instant::now(),
+            },
+        );
+        prune(&mut jobs);
+    }
+
+    let run_bg = run.clone();
+    let handle = tokio::spawn(async move {
+        match run_with_log(&args, &run_bg).await {
+            Ok(code) => {
+                if let Some(result) = run_bg.result() {
+                    run_bg.emit_done(&result);
+                }
+                run_bg.finish(code);
+            }
+            Err(e) => {
+                let code = log::classify(&e);
+                let exit_code = log::exit_for_code(&code);
+                let message = e
+                    .chain()
+                    .next()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "unknown error".to_string());
+                let message = log::strip_code_marker(&code, &message);
+                run_bg.emit(ProgressEvent::Failed { code, message });
+                run_bg.finish(exit_code);
+            }
+        }
+    });
+    // If the job task panicked, the match above never ran: record it and emit
+    // a terminal event so the GUI stream closes instead of hanging.
+    let run_w = run.clone();
+    tokio::spawn(async move {
+        if let Err(join_err) = handle.await {
+            let message = format!("job task panicked: {join_err}");
+            run_w.error("PF-RUN-PANIC", &message, None);
+            run_w.emit(ProgressEvent::Failed {
+                code: "PF-RUN-PANIC".to_string(),
+                message,
+            });
+            run_w.finish(log::EXIT_PANIC);
+        }
+    });
+
+    (StatusCode::OK, Json(json!({ "id": id }))).into_response()
+}
+
+/// Drop the oldest jobs once the history cap is exceeded.
+fn prune(jobs: &mut HashMap<String, Job>) {
+    if jobs.len() <= JOB_HISTORY {
+        return;
+    }
+    while jobs.len() > JOB_HISTORY {
+        if let Some(oldest) = jobs
+            .iter()
+            .min_by_key(|(_, j)| j.created)
+            .map(|(k, _)| k.clone())
+        {
+            jobs.remove(&oldest);
+        } else {
+            break;
+        }
+    }
+}
+
+fn get_run(state: &AppState, id: &str) -> Option<RunLog> {
+    state
+        .jobs
+        .lock()
+        .ok()
+        .and_then(|jobs| jobs.get(id).map(|job| job.run.clone()))
+}
+
+/// Server-Sent Events: replay the buffered history, then stream live progress
+/// until the job finishes (Done/Failed) or the client disconnects.
+async fn job_events(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some(run) = get_run(&state, &id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(512);
+    // Subscribe first so nothing between snapshot and subscribe is lost; a
+    // duplicate in the tiny overlap window is harmless for a progress feed.
+    let live = run.subscribe();
+    let snapshot = run.events_snapshot();
+
+    tokio::spawn(async move {
+        for ev in snapshot {
+            if !push_event(&tx, ev).await {
+                return;
+            }
+        }
+        if let Some(mut live) = live {
+            loop {
+                match live.recv().await {
+                    Ok(ev) => {
+                        let terminal =
+                            matches!(ev, ProgressEvent::Done { .. } | ProgressEvent::Failed { .. });
+                        if !push_event(&tx, ev).await {
+                            return;
+                        }
+                        if terminal {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        }
+    });
+
+    Sse::new(ReceiverStream::new(rx))
+        .keep_alive(KeepAlive::default())
+        .into_response()
+}
+
+/// Send one event as SSE; returns false when the client went away or the event
+/// is terminal (Done/Failed), meaning the stream should close.
+async fn push_event(tx: &mpsc::Sender<Result<Event, Infallible>>, ev: ProgressEvent) -> bool {
+    let terminal = matches!(ev, ProgressEvent::Done { .. } | ProgressEvent::Failed { .. });
+    let data = serde_json::to_string(&ev).unwrap_or_default();
+    if tx.send(Ok(Event::default().data(data))).await.is_err() {
+        return false;
+    }
+    !terminal
+}
+
+/// Final result of a job (the success card data), or a running marker.
+async fn job_result(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some(run) = get_run(&state, &id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "unknown job" }))).into_response();
+    };
+    match run.result() {
+        Some(r) => (
+            StatusCode::OK,
+            Json(json!({
+                "status": "done",
+                "exit_code": r.exit_code,
+                "title": r.title,
+                "author": r.author,
+                "synopsis": r.synopsis,
+                "chapter_count": r.chapter_count,
+                "ok_count": r.ok_count,
+                "failed_count": r.failed_count,
+                "detected_count": r.detected_count,
+                "has_cover": r.cover.is_some(),
+                "epub_name": r.epub_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
+                "epub_bytes": r.epub_bytes,
+            })),
+        )
+            .into_response(),
+        None => (StatusCode::OK, Json(json!({ "status": "running" }))).into_response(),
+    }
+}
+
+/// The novel cover image, once the job has finished.
+async fn job_cover(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some(run) = get_run(&state, &id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match run.result().and_then(|r| r.cover) {
+        Some((bytes, mime)) => {
+            let ctype = header::HeaderValue::from_str(&mime)
+                .unwrap_or_else(|_| header::HeaderValue::from_static("application/octet-stream"));
+            ([(header::CONTENT_TYPE, ctype)], bytes).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Download the generated EPUB.
+async fn job_download(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let Some(run) = get_run(&state, &id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(result) = run.result() else {
+        return (StatusCode::CONFLICT, Json(json!({ "error": "job not finished" }))).into_response();
+    };
+    let path = &result.epub_path;
+    if !path.exists() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "novel.epub".to_string());
+    let name = name.replace('"', "_");
+    match tokio::fs::read(path).await {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "application/epub+zip".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{name}\""),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}

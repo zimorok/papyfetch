@@ -10,9 +10,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 
 - AI harness: LLM-assisted selector detection for unknown sites
-- GUI & server mode (HTTP API + web UI)
 - Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
+
+## [0.4.1] - 2026-12-10
+
+### Added
+
+- **Web GUI (`--gui`).** A single self-contained HTML page is embedded into
+  the binary and served by a small axum server on a fixed port
+  (`127.0.0.1:6220`, override with `--port`); papyfetch opens it in the
+  system default browser (`--no-open` to suppress). Paste a novel URL and the
+  same `run_with_log` pipeline the CLI uses runs, streaming progress live over
+  Server-Sent Events:
+  - a phase timeline (index fetch → site-family detection → chapter-list
+    collection → cover → cache → EPUB write),
+  - a per-request record for every HTTP fetch (status, byte count, retry
+    count) — the "getting data" detail,
+  - a per-chapter progress bar with ok/failed counts,
+  - and, on success, a result card with the novel's title, cover, synopsis and
+    chapter count plus a one-click EPUB download.
+- Re-running `papyfetch --gui` while one is already up reuses the existing
+  server (opens the browser and exits) instead of failing; a foreign program
+  holding the port is reported clearly. No random-port fallback — the port
+  stays deterministic.
+- Each GUI job writes its own run log (the same always-on log as the CLI) and
+  keeps its result in memory so the cover and EPUB are served back to the
+  browser (`/api/jobs/<id>/cover`, `/api/jobs/<id>/download`).
+- New HTTP endpoints: `POST /api/jobs`, `GET /api/jobs/<id>/events` (SSE),
+  `GET /api/jobs/<id>/result`, `GET /api/jobs/<id>/cover`,
+  `GET /api/jobs/<id>/download`, `GET /api/ping` and `GET /`.
+
+### Changed
+
+- `run_with_log` is now `pub(crate)` and instrumented with progress events;
+  the CLI path and its output are unchanged.
+- The process-wide run log is overwritable per job, so library-level progress
+  (retries, pagination, cache hits) always lands in the log of the job that is
+  currently running.
+- `scraper::Html` is scoped so the crawl future is `Send` and the GUI can run
+  jobs on the multi-threaded runtime.
+
+### Dependencies
+
+- Added `axum`, `tokio-stream` and `webbrowser`; enabled tokio's `net`
+  feature. The GUI server adds ~1 MB to the release binary.
 
 ## [0.4.0] - 2026-12-10
 

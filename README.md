@@ -1,6 +1,6 @@
 # papyfetch
 
-[![version 0.3.0](https://img.shields.io/badge/version-0.3.0-blue)](CHANGELOG.md)
+[![version 0.4.1](https://img.shields.io/badge/version-0.4.1-blue)](CHANGELOG.md)
 
 **Paste a novel URL, get an EPUB.**
 
@@ -67,6 +67,9 @@ directory.
 
 | Option | Description |
 | --- | --- |
+| `--gui` | Open the web GUI in your default browser on a fixed port (see [Web GUI](#web-gui)) |
+| `--port <N>` | Port for the web GUI (default: 6220) |
+| `--no-open` | Start the web GUI without opening the browser |
 | `-o, --output <FILE>` | Output EPUB path (default: `<title>.epub`) |
 | `-f, --folder <DIR>` | Download folder for the EPUB, created if missing. A relative `-o` filename is placed inside it; an absolute `-o` wins |
 | `-c, --concurrency <N>` | Parallel chapter downloads (default: 4) |
@@ -149,6 +152,36 @@ papyfetch --from 100 --to 200 --cache .cache --rate 1 "<novel URL>"
 papyfetch --encoding gbk "<novel URL>"
 ```
 
+## Web GUI
+
+Prefer a browser to the command line? Run:
+
+```sh
+papyfetch --gui
+```
+
+papyfetch starts a small local web server on a **fixed port**
+(`http://127.0.0.1:6220`) and opens it in your default browser. Paste a novel
+URL and it runs the exact same pipeline as the CLI, streaming progress live:
+
+- a **phase timeline** — index fetch, site-family detection, chapter-list
+  collection, cover, cache, EPUB write;
+- a **per-request record** for every HTTP fetch (status, bytes, retries);
+- a **per-chapter progress bar** with ok/failed counts;
+- and, when the book is done, a **result card** with the novel's title, cover,
+  synopsis and chapter count, plus a one-click **EPUB download**.
+
+Notes:
+
+- The port is fixed, not random. Starting `papyfetch --gui` again while one is
+  already running just re-opens the existing one; if another program holds the
+  port, papyfetch says so instead of picking a random one. Use `--port` to
+  choose a different port and `--no-open` to start the server without opening
+  a browser.
+- The whole UI is embedded in the binary (one self-contained HTML page), so it
+  works offline and there are no static files to deploy.
+- The server binds to `127.0.0.1` only — it is not exposed to the network.
+
 ## Tips
 
 - **Start with `--dry-run`.** It validates the chapter count against the
@@ -196,15 +229,32 @@ is ~10 lines of inert data in `src/site.rs`, no code.
 
 ## TODO List
 
+Progress to date — shipped:
+
+- **0.4.1** — web GUI (`--gui`): fixed-port local server, live progress over
+  SSE (phase timeline, per-request detail, per-chapter bar), success card with
+  title/cover/synopsis/chapter count, one-click EPUB download.
+- **0.4.0** — streaming EPUB writer (hand-rolled zip), single-file chapter
+  spool; peak memory down ~35% on long books.
+- **0.3.0** — always-on human-readable run log, stable `PF-*` error codes,
+  automatic failure report + GitHub issue offer.
+- **0.2.0** — redb embedded cache with cross-process single-flight claims and
+  legacy file-cache migration.
+- **0.1.x** — generic URL → EPUB crawler: site-family detection, chapter-list
+  extraction + pagination, body density scan, cover/synopsis metadata.
+
+Remaining:
+
 - **AI harness** — wire an OpenAI-compatible API endpoint into the detection
   pipeline: when the generic heuristics are uncertain (ambiguous chapter
   list, no story container found), the page structure is sent to the model,
   which proposes the right selectors. Confirmed presets then live as ordinary
   site-family data, so unknown sites get supported without shipping
   per-site code.
-- **GUI & server mode** — a small HTTP API (submit URL → poll job → download
-  EPUB) plus a web UI, so papyfetch can be deployed on a server and used
-  from anywhere, not just a local machine.
+- **Remote / server deployment** — the local web GUI shipped in 0.4.1
+  (`--gui`, fixed port, opens your browser). What remains is running papyfetch
+  on a server and reaching it from anywhere (binding beyond `127.0.0.1`,
+  auth, multiple users), not just a local machine.
 - **Cloudflare-protected sites** — the challenge page parses as a valid page
   that contains no chapters; as of 0.3.0 that failure is named explicitly
   (`PF-NET-403CF` instead of a silent "0 chapters"). A Cloudflare-bypass
@@ -216,16 +266,16 @@ is ~10 lines of inert data in `src/site.rs`, no code.
 
 ## Versioning
 
-Current version: **0.3.0** — history in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.4.1** — history in [CHANGELOG.md](CHANGELOG.md).
 The version in `Cargo.toml` is the single source of truth; the binary
 reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
 
 Versioning rules (x.y.z):
 
-- **z** (patch) — bumped for any minor improvement: bug fixes, small
-  tweaks, documentation, dependency updates.
-- **y** (minor) — bumped for any major improvement: new features or
-  significant reworks (e.g. 0.1.0 → 0.2.0 for the redb cache).
+- **z** (patch) — bumped for every improvement: bug fixes, small tweaks,
+  new features, documentation, dependency updates. Every code change ships
+  as a new z release.
+- **y** (minor) — kept for compatibility; new features bump the z, not the y.
 - **x** (major) — reserved for breaking changes to the CLI or output.
 
 ## License

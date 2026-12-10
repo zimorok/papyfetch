@@ -22,6 +22,7 @@ mod log;
 mod model;
 mod net;
 mod report;
+mod server;
 mod site;
 mod spool;
 
@@ -36,8 +37,8 @@ use tokio::task::JoinSet;
 use url::Url;
 
 use cache::Cache;
-use log::RunLog;
-use model::{Book, Chapter, NovelInfo};
+use log::{RunLog, RunResult};
+use model::{Book, Chapter};
 use net::Fetcher;
 use site::Family;
 
@@ -49,7 +50,20 @@ use site::Family;
 )]
 struct Args {
     /// Novel landing-page URL.
-    url: String,
+    #[arg(required_unless_present = "gui")]
+    url: Option<String>,
+
+    /// Open the web GUI in your default browser on a fixed port.
+    #[arg(long)]
+    gui: bool,
+
+    /// Port for the web GUI (fixed; default 6220).
+    #[arg(long, default_value_t = 6220)]
+    port: u16,
+
+    /// Don't open the browser automatically.
+    #[arg(long)]
+    no_open: bool,
 
     /// Output EPUB path (default: <title>.epub).
     #[arg(short, long)]
@@ -121,6 +135,25 @@ struct Args {
 async fn main() {
     let args = Args::parse();
 
+    // GUI mode: serve the web UI on a fixed port, open the browser, and keep
+    // serving until the user stops it. Each job gets its own run log.
+    if args.gui {
+        if let Err(e) = server::serve(args.port, args.no_open).await {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    // CLI mode. The URL is required (clap enforces it unless --gui is set).
+    let url = match args.url.clone() {
+        Some(u) => u,
+        None => {
+            eprintln!("error: a novel URL is required (or use --gui)");
+            std::process::exit(log::EXIT_USAGE as i32);
+        }
+    };
+
     // The run log is always on unless --no-log; it survives every exit path
     // (including panics, via the hook) and feeds the error report.
     let run = if args.no_log {
@@ -129,7 +162,7 @@ async fn main() {
         RunLog::init(log::InitOpts {
             log_dir: args.log_dir.clone(),
             args_line: masked_args(),
-            url: args.url.clone(),
+            url: url.clone(),
         })
     };
     log::install_panic_hook();
@@ -199,18 +232,21 @@ fn masked_args() -> String {
 }
 
 /// The whole pipeline; returns the exit code (fatal errors go through `?`).
-async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
+pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
     let started = Instant::now();
+    let target = args.url.as_deref().unwrap_or("");
+    if target.is_empty() {
+        bail!("[PF-USE-URL] no URL given");
+    }
     let fetcher = Arc::new(
         Fetcher::new(args.rate, args.concurrency, args.encoding.clone())
             .context("[PF-USE-CLIENT] build http client")?,
     );
 
-    run.phase("INDEX", &format!("fetching {}", args.url));
-    eprintln!("-> fetching {}", args.url);
-    let page = fetcher.fetch(&args.url).await?;
+    run.phase("INDEX", &format!("fetching {target}"));
+    eprintln!("-> fetching {target}");
+    let page = fetcher.fetch(target).await?;
     let base = Url::parse(&page.url).context("[PF-USE-URL] final url")?;
-    let html = Html::parse_document(&page.html);
     run.phase(
         "INDEX",
         &format!("decoded as {} ({} bytes)", page.encoding, page.html.len()),
@@ -221,7 +257,17 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         page.html.len()
     );
 
-    let family = site::detect_family(&html, &base);
+    // All scraper::Html work happens in this synchronous block. The parsed
+    // document is !Send (tendril stores a Cell), so scoping it here guarantees
+    // it is dropped before the first await below — keeping run_with_log's
+    // future Send so the GUI server can spawn it on the multi-thread runtime.
+    let (family, mut info) = {
+        let html = Html::parse_document(&page.html);
+        let family = site::detect_family(&html, &base);
+        let info = site::extract_metadata(&html, &base, family);
+        (family, info)
+    };
+
     match family {
         Some(f) => run.phase("SITE", &format!("family={}", f.name)),
         None => {
@@ -237,7 +283,6 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         family.map(|f| f.name).unwrap_or("generic (heuristic path)")
     );
 
-    let mut info: NovelInfo = site::extract_metadata(&html, &base, family);
     info.source_url = page.url.clone();
     if info
         .title
@@ -284,6 +329,7 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         chapters::collect_chapters(&fetcher, &page, family, args.max_pages).await?;
     run.phase("CHAPTERS", &format!("{} detected", chapter_list.len()));
     eprintln!("-> chapters detected: {}", chapter_list.len());
+    let detected_count = chapter_list.len();
 
     if chapter_list.is_empty() {
         // An empty list with a challenge-looking page is almost always
@@ -344,6 +390,19 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
             "-> {} chapters (dry run, nothing downloaded)",
             chapter_list.len()
         );
+        run.set_result(RunResult {
+            exit_code: log::EXIT_OK,
+            title: info.title.clone(),
+            author: info.author.clone(),
+            synopsis: info.synopsis.clone(),
+            chapter_count: chapter_list.len(),
+            ok_count: 0,
+            failed_count: 0,
+            detected_count,
+            cover: None,
+            epub_path: PathBuf::new(),
+            epub_bytes: 0,
+        });
         return Ok(log::EXIT_OK);
     }
 
@@ -483,6 +542,7 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
                 eprintln!("      {e}");
             }
         }
+        run.chapter_progress(done, total, &chapter_list[i].title, ok_count, failed);
         if args.verbose || done.is_multiple_of(25) || done == total {
             run.phase(
                 "CHAPTERS",
@@ -532,6 +592,23 @@ async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         .with_context(|| format!("[PF-EPUB-WRITE] write {}", out.display()))?;
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
     run.set_epub(&out, size);
+    run.set_result(RunResult {
+        exit_code: if failed > 0 {
+            log::EXIT_PARTIAL
+        } else {
+            log::EXIT_OK
+        },
+        title: book.info.title.clone(),
+        author: book.info.author.clone(),
+        synopsis: book.info.synopsis.clone(),
+        chapter_count: book.chapters.len(),
+        ok_count,
+        failed_count: failed,
+        detected_count,
+        cover: book.cover.clone(),
+        epub_path: out.clone(),
+        epub_bytes: size,
+    });
     eprintln!(
         "OK wrote {} ({} bytes; {}/{} chapters ok, {} failed) in {:.0}s",
         out.display(),
@@ -692,6 +769,70 @@ fn resolve_output(output: Option<&Path>, folder: Option<&Path>, title: &str) -> 
         Some(o) => folder.join(o),
         None => folder.join(default_output(title)),
     }
+}
+
+impl Args {
+    /// Build an Args for a GUI job (CLI-only flags get inert defaults).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn job(
+        url: String,
+        folder: Option<PathBuf>,
+        rate: f64,
+        from: Option<usize>,
+        to: Option<usize>,
+        cache: Option<PathBuf>,
+    ) -> Args {
+        Args {
+            url: Some(url),
+            gui: false,
+            port: 6220,
+            no_open: false,
+            output: None,
+            folder,
+            concurrency: 4,
+            rate,
+            from,
+            to,
+            dry_run: false,
+            no_cover: false,
+            cache,
+            encoding: None,
+            max_pages: 100,
+            verbose: true,
+            log_dir: None,
+            no_log: false,
+            github_token: None,
+        }
+    }
+}
+
+/// Platform data directory for the shared GUI chapter cache (no `dirs` crate).
+pub(crate) fn default_cache_path() -> PathBuf {
+    let candidate: Option<PathBuf> = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|d| Path::new(&d).join("papyfetch").join("cache.redb"))
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|h| {
+            Path::new(&h)
+                .join("Library")
+                .join("Application Support")
+                .join("papyfetch")
+                .join("cache.redb")
+        })
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(|d| Path::new(&d).join("papyfetch").join("cache.redb"))
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| {
+                    Path::new(&h)
+                        .join(".local")
+                        .join("share")
+                        .join("papyfetch")
+                        .join("cache.redb")
+                })
+            })
+    };
+    candidate.unwrap_or_else(|| std::env::temp_dir().join("papyfetch-cache.redb"))
 }
 
 #[cfg(test)]

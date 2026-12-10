@@ -23,13 +23,22 @@ pub async fn collect_chapters(
     max_pages: usize,
 ) -> Result<Vec<Chapter>> {
     let base = Url::parse(&page.url)?;
-    let html0 = Html::parse_document(&page.html);
-    let mut chapters = extract_chapters(&html0, &base, family);
-    let mut seen: HashSet<String> = chapters.iter().map(|c| c.url.clone()).collect();
+    // Parse the landing page and pull out everything we need in one synchronous
+    // block. The scraper::Html document is !Send (tendril stores a Cell), so
+    // scoping it here drops it before the pagination awaits below — keeping
+    // collect_chapters' future Send so the GUI server can spawn the run.
+    let (mut chapters, declared, mut next, mut seen) = {
+        let html0 = Html::parse_document(&page.html);
+        let chapters = extract_chapters(&html0, &base, family);
+        let declared = declared_pages(&html0);
+        let seen: HashSet<String> = chapters.iter().map(|c| c.url.clone()).collect();
+        let next = find_next_page(&html0, &base, &seen);
+        (chapters, declared, next, seen)
+    };
     eprintln!("  chapter list page 1: {} chapters", chapters.len());
 
     // Strategy A: declared pagination (data-current-page / data-total-page).
-    if let Some((cur, total)) = declared_pages(&html0)
+    if let Some((cur, total)) = declared
         && total > cur
     {
         eprintln!("  pagination: {total} declared pages");
@@ -101,10 +110,10 @@ pub async fn collect_chapters(
         return Ok(chapters);
     }
 
-    // Strategy B: rel=next / Next-text link chain.
+    // Strategy B: rel=next / Next-text link chain. The first "next" link was
+    // already resolved from the landing page in the block above.
     let mut visited: HashSet<String> = HashSet::new();
     visited.insert(page.url.clone());
-    let mut next = find_next_page(&html0, &base, &seen);
     let mut pages = 1usize;
     while let Some(nurl) = next {
         if pages >= max_pages || !visited.insert(nurl.clone()) {

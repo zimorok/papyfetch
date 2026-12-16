@@ -20,4 +20,18 @@ fn main() {
     let commit = if dirty { format!("{sha}-dirty") } else { sha };
     println!("cargo:rustc-env=PAPYFETCH_COMMIT={commit}");
     println!("cargo:rerun-if-changed=.git/HEAD");
+
+    // Embed the application icon into the Windows executable. Windows requires
+    // the .ico format for exe icons, so we embed the multi-size favicon; the
+    // transparent PNG / SVG in assets/ are the source art used by the GUI and
+    // README. Non-fatal: a missing resource compiler only skips the icon.
+    #[cfg(windows)]
+    {
+        println!("cargo:rerun-if-changed=assets/papyfetch_favicon.ico");
+        let mut res = winres::WindowsResource::new();
+        res.set_icon("assets/papyfetch_favicon.ico");
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=icon embed skipped: {e}");
+        }
+    }
 }

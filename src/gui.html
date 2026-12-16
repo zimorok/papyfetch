@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>papyfetch — URL → EPUB</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/icon.png">
 <style>
   :root{
     --bg:#0e1116; --panel:#161b22; --panel2:#1c2330; --border:#2a3342;
@@ -19,7 +21,8 @@
     min-height:100vh;
   }
   .wrap{max-width:880px;margin:0 auto;padding:32px 20px 80px}
-  header{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
+  header{display:flex;align-items:center;gap:12px;margin-bottom:6px}
+  header .logo{width:36px;height:36px;flex:none}
   header h1{font-size:26px;margin:0;letter-spacing:-.5px}
   header h1 b{color:var(--accent)}
   header .tag{color:var(--muted);font-size:13px}
@@ -92,6 +95,7 @@
 <body>
 <div class="wrap">
   <header>
+    <img class="logo" src="/logo.svg" alt="papyfetch">
     <h1>papy<b>fetch</b></h1>
     <span class="tag">novel URL → EPUB · generic crawler</span>
   </header>

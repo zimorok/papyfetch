@@ -30,6 +30,13 @@ use crate::{Args, default_cache_path, run_with_log};
 /// The single-page UI, embedded into the binary at compile time.
 const GUI_HTML: &str = include_str!("gui.html");
 
+/// App icons, embedded into the binary at compile time so the GUI stays fully
+/// self-contained: the `.ico` browser favicon, the transparent `.png` raster
+/// app icon, and the `.svg` logo rendered in the page header.
+const FAVICON_ICO: &[u8] = include_bytes!("../assets/papyfetch_favicon.ico");
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/papyfetch_flat_icon.png");
+const LOGO_SVG: &str = include_str!("../assets/papyfetch_flat_icon.svg");
+
 /// How many finished/running jobs to keep in memory before pruning the oldest.
 const JOB_HISTORY: usize = 100;
 
@@ -99,6 +106,9 @@ pub(crate) async fn serve(port: u16, no_open: bool) -> anyhow::Result<()> {
         .route("/api/jobs/{id}/result", get(job_result))
         .route("/api/jobs/{id}/cover", get(job_cover))
         .route("/api/jobs/{id}/download", get(job_download))
+        .route("/favicon.ico", get(favicon_ico))
+        .route("/icon.png", get(app_icon_png))
+        .route("/logo.svg", get(logo_svg))
         .with_state(state);
 
     axum::serve(listener, app).await?;
@@ -139,6 +149,25 @@ async fn index() -> Html<&'static str> {
 /// Identity probe used to recognise an existing papyfetch GUI on the port.
 async fn ping() -> &'static str {
     "papyfetch-gui"
+}
+
+/// Browser-tab icon, served from the embedded `.ico`.
+async fn favicon_ico() -> Response {
+    ([(header::CONTENT_TYPE, "image/x-icon")], FAVICON_ICO).into_response()
+}
+
+/// Raster app icon (transparent `.png`), served from the embedded bytes.
+async fn app_icon_png() -> Response {
+    ([(header::CONTENT_TYPE, "image/png")], APP_ICON_PNG).into_response()
+}
+
+/// Scalable logo (`.svg`) rendered in the page header, served from the embedded SVG.
+async fn logo_svg() -> Response {
+    (
+        [(header::CONTENT_TYPE, "image/svg+xml")],
+        LOGO_SVG.as_bytes(),
+    )
+        .into_response()
 }
 
 async fn create_job(State(state): State<AppState>, Json(req): Json<JobRequest>) -> Response {

@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.4] - 2026-12-17
+
+### Added
+
+- **App icon** across all surfaces. New `assets/papyfetch_flat_icon.svg`,
+  `assets/papyfetch_flat_icon.png`, and `assets/papyfetch_favicon.ico`:
+  - The SVG is the logo at the top of `README.md`.
+  - The GUI serves the icons from bytes embedded at compile time: `/favicon.ico`
+    (browser tab), `/logo.svg` (header logo rendered in the page body), and
+    `/icon.png` (the transparent raster app icon, wired as `apple-touch-icon`).
+  - The Windows executable now carries an embedded icon via `winres` in
+    `build.rs`; Windows requires the `.ico` format for exe icons, so the
+    multi-size favicon is embedded.
+
 ## [0.4.3] - 2026-12-16
 
 ### Added

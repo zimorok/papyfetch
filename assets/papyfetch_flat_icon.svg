@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" fill="none"/>
+  <rect x="42" y="42" width="940" height="940" rx="208" fill="#071A45" stroke="#F4B936" stroke-width="24"/>
+  <!-- One bold parchment-scroll P silhouette -->
+  <path d="M282 230 C282 185 316 152 361 152 H645 C813 152 886 243 886 389 C886 537 801 620 651 620 H493 V754 C493 837 448 887 373 887 C300 887 245 842 245 776 C245 730 274 700 316 700 C357 700 383 729 383 765 C383 785 399 796 417 786 C435 777 438 755 438 723 V230 Z" fill="#FFE7A3"/>
+  <!-- Rolled scroll underside in the bowl -->
+  <path d="M493 500 V620 H651 C779 620 856 554 878 446 C838 500 783 522 711 522 H493 Z" fill="#C96B16"/>
+  <!-- Warm inner roll, kept as a simple flat shape -->
+  <path d="M645 213 C747 213 819 275 819 386 C819 490 750 551 651 551 H493 V500 H651 C721 500 767 459 767 389 C767 318 721 269 645 269 H493 V213 Z" fill="#D98220"/>
+  <!-- Spiral cut/ribbon -->
+  <path d="M646 286 C713 286 757 326 757 389 C757 448 719 485 663 485 C614 485 581 456 581 416 C581 382 605 359 636 359 C663 359 681 377 681 400 C681 416 670 428 654 428" fill="none" stroke="#FFE7A3" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Lower rolled-paper underside -->
+  <path d="M245 776 C245 730 274 700 316 700 C346 700 368 716 378 739 C344 724 315 743 315 773 C315 808 347 835 393 835 C426 835 458 819 476 793 C459 855 421 887 373 887 C300 887 245 842 245 776 Z" fill="#C96B16"/>
+</svg>

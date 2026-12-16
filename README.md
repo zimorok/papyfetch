@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="assets/papyfetch_flat_icon.svg" alt="papyfetch" width="120">
+</p>
+
 # papyfetch
 
-[![version 0.4.3](https://img.shields.io/badge/version-0.4.3-blue)](CHANGELOG.md)
+[![version 0.4.4](https://img.shields.io/badge/version-0.4.4-blue)](CHANGELOG.md)
 
 **Paste a novel URL, get an EPUB.**
 
@@ -266,7 +270,7 @@ Remaining:
 
 ## Versioning
 
-Current version: **0.4.3** — history in [CHANGELOG.md](CHANGELOG.md).
+Current version: **0.4.4** — history in [CHANGELOG.md](CHANGELOG.md).
 The version in `Cargo.toml` is the single source of truth; the binary
 reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
 

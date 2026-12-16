@@ -11,6 +11,15 @@
 /fn*.html
 /ch*.html
 
+# === Source-URL lists + test novel URL + crawl database (generated working files) ===
+source_urls.txt
+source_urls.csv
+test_novel_url.txt
+sources.db
+sources.db-journal
+sources.db-wal
+sources.db-shm
+
 # === Secrets & local config — keep out of the repo ===
 .env
 .env.*

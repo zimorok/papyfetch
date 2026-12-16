@@ -13,6 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.3] - 2026-12-16
+
+### Added
+
+- **`probe` binary** (`src/bin/probe.rs`). A source-site reachability checker
+  built on the crate's real network stack (`net::Fetcher`: reqwest + rustls +
+  HTTP/2 + cookies + retries + Cloudflare-challenge detection). Reads a list of
+  URLs and reports each as `online` / `redirect` / `offline`, capturing the
+  HTTP status, the final URL after redirects, and a sample novel URL. Uses
+  `looks_like_challenge()` to tell a hard 403 apart from a Cloudflare
+  interstitial. Used to validate the lightnovel-crawler source registry.
+
 ## [0.4.2] - 2026-12-10
 
 ### Changed

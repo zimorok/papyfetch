@@ -102,6 +102,7 @@ pub(crate) async fn serve(port: u16, no_open: bool) -> anyhow::Result<()> {
         .route("/", get(index))
         .route("/api/ping", get(ping))
         .route("/api/jobs", post(create_job))
+        .route("/api/settings", get(get_settings).post(save_settings))
         .route("/api/jobs/{id}/events", get(job_events))
         .route("/api/jobs/{id}/result", get(job_result))
         .route("/api/jobs/{id}/cover", get(job_cover))
@@ -151,6 +152,37 @@ async fn ping() -> &'static str {
     "papyfetch-gui"
 }
 
+/// Read the persisted settings (`settings.json`) for the GUI settings panel.
+async fn get_settings() -> Response {
+    let settings = crate::settings::Settings::load();
+    let path = crate::settings::Settings::path();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "settings": settings,
+            "path": path.to_string_lossy(),
+        })),
+    )
+        .into_response()
+}
+
+/// Persist settings edited in the GUI to `settings.json`.
+async fn save_settings(Json(settings): Json<crate::settings::Settings>) -> Response {
+    let path = crate::settings::Settings::path();
+    match settings.save() {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "path": path.to_string_lossy() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 /// Browser-tab icon, served from the embedded `.ico`.
 async fn favicon_ico() -> Response {
     ([(header::CONTENT_TYPE, "image/x-icon")], FAVICON_ICO).into_response()
@@ -195,7 +227,7 @@ async fn create_job(State(state): State<AppState>, Json(req): Json<JobRequest>) 
     let args = Args::job(
         url,
         req.folder.map(std::path::PathBuf::from),
-        req.rate.unwrap_or(2.0),
+        req.rate,
         req.from,
         req.to,
         Some(default_cache_path()),

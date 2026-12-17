@@ -114,7 +114,7 @@
         </div>
         <div>
           <label for="rate">Rate limit (req/s, 0 = unlimited)</label>
-          <input type="number" id="rate" min="0" step="0.5" value="2">
+          <input type="number" id="rate" min="0" step="0.5" placeholder="default">
         </div>
       </div>
       <div class="row" style="margin-top:12px">
@@ -132,6 +132,48 @@
       <button id="go">Convert to EPUB</button>
       <span class="status" id="status"></span>
     </div>
+  </div>
+
+  <!-- ── settings ──────────────────────────────────────── -->
+  <div class="card">
+    <details id="settingsBox">
+      <summary>⚙ Settings — saved to settings.json, reused on every run</summary>
+      <div class="row" style="margin-top:12px">
+        <div>
+          <label for="setSolver">Cloudflare solver host (Flaresolverr)</label>
+          <input type="text" id="setSolver" placeholder="http://192.168.1.104:8191/v1" spellcheck="false">
+        </div>
+        <div>
+          <label for="setUA">User-Agent (optional)</label>
+          <input type="text" id="setUA" placeholder="built-in default" spellcheck="false">
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <div>
+          <label for="setFolder">Default download folder</label>
+          <input type="text" id="setFolder" placeholder="current directory" spellcheck="false">
+        </div>
+        <div>
+          <label for="setRate">Default rate (req/s, 0 = unlimited)</label>
+          <input type="number" id="setRate" min="0" step="0.5" placeholder="2">
+        </div>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <div>
+          <label for="setConc">Default concurrency</label>
+          <input type="number" id="setConc" min="1" placeholder="4">
+        </div>
+        <div>
+          <label for="setEnc">Default encoding (optional)</label>
+          <input type="text" id="setEnc" placeholder="auto-detect" spellcheck="false">
+        </div>
+      </div>
+      <div class="actions" style="margin-top:14px">
+        <button class="ghost" id="saveSettings">Save settings</button>
+        <span class="status" id="setStatus"></span>
+      </div>
+      <p class="hint" id="settingsPath"></p>
+    </details>
   </div>
 
   <!-- ── progress ──────────────────────────────────────── -->
@@ -359,6 +401,58 @@ $("go").addEventListener("click", startJob);
 $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") startJob(); });
 $("again").addEventListener("click", resetForm);
 $("again2").addEventListener("click", resetForm);
+
+// ── settings (settings.json) ─────────────────────────────
+async function loadSettings(){
+  try{
+    const res = await fetch("/api/settings");
+    const data = await res.json();
+    const s = data.settings || {};
+    $("setSolver").value = s.solver_host || "";
+    $("setUA").value = s.user_agent || "";
+    $("setFolder").value = s.download_folder || "";
+    $("setRate").value = (s.rate != null) ? s.rate : "";
+    $("setConc").value = (s.concurrency != null) ? s.concurrency : "";
+    $("setEnc").value = s.encoding || "";
+    if (data.path) $("settingsPath").textContent = "Settings file: " + data.path;
+    // Prefill the per-job form with the persisted defaults.
+    if (s.download_folder) $("folder").value = s.download_folder;
+    if (s.rate != null) $("rate").value = s.rate;
+  }catch(e){ /* settings are optional; a failed load is not fatal */ }
+}
+
+async function saveSettings(){
+  const setStatus = (t) => { $("setStatus").textContent = t; };
+  const body = {
+    solver_host: $("setSolver").value.trim() || null,
+    user_agent: $("setUA").value.trim() || null,
+    download_folder: $("setFolder").value.trim() || null,
+    rate: $("setRate").value !== "" ? parseFloat($("setRate").value) : null,
+    concurrency: $("setConc").value !== "" ? parseInt($("setConc").value, 10) : null,
+    encoding: $("setEnc").value.trim() || null
+  };
+  setStatus("saving…");
+  try{
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (res.ok && data.ok){
+      setStatus("saved ✓");
+      if (data.path) $("settingsPath").textContent = "Settings file: " + data.path;
+    }else{
+      setStatus("error: " + (data.error || ("HTTP " + res.status)));
+    }
+  }catch(e){
+    setStatus("error: " + e.message);
+  }
+  setTimeout(() => setStatus(""), 3000);
+}
+
+$("saveSettings").addEventListener("click", saveSettings);
+window.addEventListener("DOMContentLoaded", loadSettings);
 
 // Reconnect to a previous job after a page refresh.
 window.addEventListener("DOMContentLoaded", () => {

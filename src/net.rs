@@ -21,16 +21,18 @@ use anyhow::{Context, Result, anyhow};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 use regex::Regex;
-use reqwest::header::{ACCEPT, HeaderMap, USER_AGENT};
+use reqwest::header::{ACCEPT, COOKIE, HeaderMap, USER_AGENT};
 use reqwest::{Client, redirect};
 use tokio::sync::{Mutex, Semaphore};
 use url::Url;
 
+use crate::cf;
 use crate::log;
 
 pub const SNIFF_BYTES: usize = 4096;
 
-const USER_AGENT_VALUE: &str =
+/// Fallback User-Agent used when the user has not configured one in settings.
+const DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0";
 const ACCEPT_VALUE: &str =
     "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
@@ -181,12 +183,31 @@ impl Pacer {
 }
 
 /// A configured HTTP fetcher: cookies on, gzip/brotli/deflate on, capped
-/// concurrency, per-origin pacing, retries with backoff.
+/// concurrency, per-origin pacing, retries with backoff, and an optional
+/// Cloudflare solver sidecar.
 pub struct Fetcher {
     client: Client,
     pacer: Pacer,
     encoding: Option<String>,
     max_retries: u32,
+    /// Effective User-Agent (from settings, else the built-in default).
+    user_agent: String,
+    /// Flaresolverr endpoint; `None` disables Cloudflare solving.
+    solver_url: Option<String>,
+    /// `maxTimeout` forwarded to the solver, in milliseconds.
+    solver_timeout_ms: u64,
+    /// Per-origin Cloudflare clearances harvested from solved challenges.
+    cf: Arc<Mutex<HashMap<String, CfClearance>>>,
+}
+
+/// A stored Cloudflare clearance for one origin: the solver's cookies as a
+/// `Cookie` header value, plus a dedicated cookieless client bound to the
+/// solver's User-Agent. Cloudflare ties `cf_clearance` to IP *and* User-Agent,
+/// so both must be reused together on subsequent requests to the origin.
+#[derive(Clone)]
+struct CfClearance {
+    cookie_header: String,
+    client: Client,
 }
 
 /// A fetched page: decoded HTML + the final URL after redirects.
@@ -197,9 +218,27 @@ pub struct Page {
 }
 
 impl Fetcher {
-    pub fn new(rate_per_sec: f64, concurrency: usize, encoding: Option<String>) -> Result<Self> {
+    pub fn new(
+        rate_per_sec: f64,
+        concurrency: usize,
+        encoding: Option<String>,
+        user_agent: Option<String>,
+        solver_url: Option<String>,
+    ) -> Result<Self> {
+        // A user-supplied UA wins; fall back to the built-in default. A UA that
+        // is not a valid header value is rejected in favour of the default.
+        let ua = user_agent
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
+        let ua = if reqwest::header::HeaderValue::from_str(&ua).is_ok() {
+            ua
+        } else {
+            DEFAULT_USER_AGENT.to_string()
+        };
+
         let mut headers = HeaderMap::new();
-        headers.insert(USER_AGENT, USER_AGENT_VALUE.parse().unwrap());
+        headers.insert(USER_AGENT, ua.parse().unwrap());
         headers.insert(ACCEPT, ACCEPT_VALUE.parse().unwrap());
 
         let client = Client::builder()
@@ -212,7 +251,7 @@ impl Fetcher {
             .redirect(redirect::Policy::limited(10))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
-            .user_agent(USER_AGENT_VALUE)
+            .user_agent(&ua)
             .build()
             .context("build http client")?;
 
@@ -221,11 +260,85 @@ impl Fetcher {
             pacer: Pacer::new(rate_per_sec, concurrency),
             encoding,
             max_retries: 3,
+            user_agent: ua,
+            solver_url,
+            solver_timeout_ms: 60_000,
+            cf: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
     fn origin_of(url: &Url) -> String {
         format!("{}://{}", url.scheme(), url.host_str().unwrap_or("unknown"))
+    }
+
+    /// The client + clearance cookie header to use for `origin`. A CF-solved
+    /// origin uses its dedicated cookieless client (bound to the solver's UA)
+    /// plus the stored cookies; every other origin uses the shared client.
+    async fn client_for(&self, origin: &str) -> (Client, Option<String>) {
+        let guard = self.cf.lock().await;
+        if let Some(c) = guard.get(origin) {
+            return (c.client.clone(), Some(c.cookie_header.clone()));
+        }
+        drop(guard);
+        (self.client.clone(), None)
+    }
+
+    /// A Cloudflare challenge was hit. With a solver configured, clear it via
+    /// the sidecar and remember the clearance for this origin; without one,
+    /// abort with the message that names the protected URL.
+    async fn solve_or_abort(&self, url: &str, parsed: &Url) -> Result<Page> {
+        let Some(solver_url) = self.solver_url.clone() else {
+            return Err(anyhow!(
+                "[PF-NET-403CF] Cloudflare protection detected on {url}"
+            ));
+        };
+        if let Some(l) = log::global() {
+            l.request(url, "Cloudflare challenge — solving via sidecar");
+        }
+        let solved = cf::solve(&solver_url, url, self.solver_timeout_ms).await?;
+        let origin = Self::origin_of(parsed);
+        // Cloudflare binds the clearance to the solver's User-Agent, so the
+        // reuse client carries that exact UA and no cookie jar (the clearance
+        // cookies are sent explicitly instead of being managed by the jar).
+        let cf_ua = if solved.user_agent.is_empty() {
+            self.user_agent.clone()
+        } else {
+            solved.user_agent.clone()
+        };
+        let cf_client = Client::builder()
+            .user_agent(&cf_ua)
+            .cookie_store(false)
+            .gzip(true)
+            .brotli(true)
+            .deflate(true)
+            .http2_adaptive_window(true)
+            .redirect(redirect::Policy::limited(10))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .context("[PF-CF] build clearance client")?;
+        self.cf.lock().await.insert(
+            origin,
+            CfClearance {
+                cookie_header: solved.cookie_header,
+                client: cf_client,
+            },
+        );
+        if let Some(l) = log::global() {
+            l.request(
+                url,
+                &format!(
+                    "challenge solved ({} bytes, HTTP {})",
+                    solved.html.len(),
+                    solved.status
+                ),
+            );
+        }
+        Ok(Page {
+            html: solved.html,
+            url: solved.final_url,
+            encoding: "UTF-8",
+        })
     }
 
     /// Fetch + decode a URL into a [`Page`], with retries and pacing.
@@ -250,7 +363,12 @@ impl Fetcher {
                 tokio::time::sleep(backoff).await;
                 self.pacer.pace(&origin).await;
             }
-            let resp = match self.client.get(parsed.as_str()).send().await {
+            let (client, clearance_cookie) = self.client_for(&origin).await;
+            let mut req = client.get(parsed.as_str());
+            if let Some(cookie) = clearance_cookie.as_deref().filter(|c| !c.is_empty()) {
+                req = req.header(COOKIE, cookie);
+            }
+            let resp = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = Some(classify_send_error(url, &e));
@@ -275,11 +393,11 @@ impl Fetcher {
                 if let Some(l) = log::global() {
                     l.request(url, &format!("{status} ({} bytes)", body.len()));
                 }
-                let code = if status.as_u16() == 403 && looks_like_challenge(&body) {
-                    "PF-NET-403CF"
-                } else {
-                    status_code(status.as_u16())
-                };
+                if status.as_u16() == 403 && looks_like_challenge(&body) {
+                    // Cloudflare challenge: solve it, or abort naming the URL.
+                    return self.solve_or_abort(url, &parsed).await;
+                }
+                let code = status_code(status.as_u16());
                 let snippet: String = body.chars().take(300).collect();
                 return Err(anyhow!("[{code}] {url}: HTTP {status}: {snippet}"));
             }
@@ -311,6 +429,12 @@ impl Fetcher {
                     header_charset.as_deref().unwrap_or("?")
                 ));
             }
+            // A 200 that still looks like a challenge: solve it when a solver
+            // is configured; otherwise hand the page back and let the caller's
+            // empty-chapter check report it.
+            if looks_like_challenge(&html) && self.solver_url.is_some() {
+                return self.solve_or_abort(url, &parsed).await;
+            }
             return Ok(Page {
                 html,
                 url: final_url,
@@ -332,7 +456,12 @@ impl Fetcher {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_millis(500 * 2u64.pow(attempt - 1))).await;
             }
-            let resp = match self.client.get(parsed.as_str()).send().await {
+            let (client, clearance_cookie) = self.client_for(&origin).await;
+            let mut req = client.get(parsed.as_str());
+            if let Some(cookie) = clearance_cookie.as_deref().filter(|c| !c.is_empty()) {
+                req = req.header(COOKIE, cookie);
+            }
+            let resp = match req.send().await {
                 Ok(r) => r,
                 Err(e) => {
                     last_err = Some(classify_send_error(url, &e));

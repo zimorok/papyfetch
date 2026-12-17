@@ -10,8 +10,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Planned
 
 - AI harness: LLM-assisted selector detection for unknown sites
-- Cloudflare bypass support
 - `--proxy` flag for HTTP/SOCKS proxying
+
+## [0.4.5] - 2026-12-17
+
+### Added
+
+- **Cloudflare challenge solving via a Flaresolverr sidecar** (optional). Point
+  `solver_host` at a [Flaresolverr](https://github.com/FlareSolverr/FlareSolverr)
+  endpoint — in `settings.json`, via `--solver-host`, or in the GUI settings
+  panel. When a fetch hits a Cloudflare challenge (a 403 interstitial, or a 200
+  page `looks_like_challenge()` recognises), papyfetch asks the solver to clear
+  it (`POST /v1`, `cmd: request.get`) and reuses the returned `cf_clearance`
+  cookie **and** the solver's User-Agent for that origin, so chapter fetches ride
+  the clearance instead of re-solving. With no solver configured a challenge still
+  aborts the run, now naming the URL: `[PF-NET-403CF] Cloudflare protection
+  detected on <url>` (exit code 7).
+- **`settings.json`** in the platform config dir (next to `cache.redb` and the run
+  logs): `%LOCALAPPDATA%\papyfetch\settings.json` on Windows,
+  `~/Library/Application Support/papyfetch` on macOS, `$XDG_DATA_HOME/papyfetch`
+  elsewhere. Stores the solver host, a custom User-Agent, the default download
+  folder, and the default rate / concurrency / encoding. CLI flags take
+  precedence, and the effective values are written back after each run so they
+  persist. The GUI reads and writes the same file via `GET`/`POST /api/settings`.
+- **Configurable User-Agent** (`--user-agent` / `settings.json:user_agent`); the
+  previously hardcoded Firefox UA is now only a fallback.
+- **GUI settings panel** — a collapsible "⚙ Settings" section on the local web GUI
+  to view and edit `settings.json`.
 
 ## [0.4.4] - 2026-12-17
 

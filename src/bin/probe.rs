@@ -18,6 +18,8 @@
 // subset, so the unused remainder is expected — silence dead-code lints.
 #![allow(dead_code)]
 
+#[path = "../cf.rs"]
+mod cf;
 #[path = "../log.rs"]
 mod log;
 #[path = "../net.rs"]
@@ -164,7 +166,8 @@ async fn main() -> Result<()> {
         concurrency
     );
 
-    let fetcher = Arc::new(Fetcher::new(0.0, concurrency, None).context("build fetcher")?);
+    let fetcher =
+        Arc::new(Fetcher::new(0.0, concurrency, None, None, None).context("build fetcher")?);
 
     let total = urls.len();
     let mut set: JoinSet<Row> = JoinSet::new();

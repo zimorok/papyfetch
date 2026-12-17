@@ -14,6 +14,7 @@
 //! filed interactively (see `report`).
 
 mod cache;
+mod cf;
 mod chapters;
 mod clean;
 mod content;
@@ -23,6 +24,7 @@ mod model;
 mod net;
 mod report;
 mod server;
+mod settings;
 mod site;
 mod spool;
 
@@ -74,13 +76,14 @@ struct Args {
     #[arg(short, long)]
     folder: Option<PathBuf>,
 
-    /// Parallel chapter downloads.
-    #[arg(short, long, default_value_t = 4)]
-    concurrency: usize,
+    /// Parallel chapter downloads (default: settings.json, else 4).
+    #[arg(short, long)]
+    concurrency: Option<usize>,
 
-    /// Requests per second per origin (0 = unlimited).
-    #[arg(long, default_value_t = 2.0)]
-    rate: f64,
+    /// Requests per second per origin, 0 = unlimited
+    /// (default: settings.json, else 2.0).
+    #[arg(long)]
+    rate: Option<f64>,
 
     /// First chapter to download (1-based, inclusive).
     #[arg(long)]
@@ -129,6 +132,93 @@ struct Args {
     /// (or set GITHUB_TOKEN). Without one, a prefilled issue URL is shown.
     #[arg(long)]
     github_token: Option<String>,
+
+    /// Flaresolverr-compatible Cloudflare solver endpoint
+    /// (default: solver_host in settings.json). Without one, a Cloudflare
+    /// challenge aborts the run instead of being solved.
+    #[arg(long)]
+    solver_host: Option<String>,
+
+    /// User-Agent for all site fetches (default: user_agent in settings.json).
+    #[arg(long)]
+    user_agent: Option<String>,
+}
+
+/// The effective run configuration after merging CLI flags over `settings.json`.
+/// CLI flags win; settings.json supplies the defaults; built-in constants are
+/// the final fallback. Resolved once per run and persisted back afterwards so
+/// whatever the user provided survives to the next run.
+struct Config {
+    rate: f64,
+    concurrency: usize,
+    encoding: Option<String>,
+    folder: Option<PathBuf>,
+    user_agent: Option<String>,
+    solver_url: Option<String>,
+}
+
+impl Config {
+    fn resolve(args: &Args, settings: &settings::Settings) -> Self {
+        let rate = args.rate.unwrap_or_else(|| settings.rate.unwrap_or(2.0));
+        let concurrency = args.concurrency.or(settings.concurrency).unwrap_or(4);
+        let encoding = args
+            .encoding
+            .clone()
+            .or_else(|| settings.encoding.clone())
+            .filter(|e| !e.trim().is_empty());
+        let folder = args.folder.clone().or_else(|| {
+            settings
+                .download_folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        });
+        let user_agent = args
+            .user_agent
+            .clone()
+            .or_else(|| settings.user_agent.clone())
+            .filter(|u| !u.trim().is_empty());
+        let solver_url = settings::normalize_solver_host(
+            args.solver_host
+                .as_deref()
+                .or(settings.solver_host.as_deref()),
+        );
+        Self {
+            rate,
+            concurrency,
+            encoding,
+            folder,
+            user_agent,
+            solver_url,
+        }
+    }
+
+    /// Merge the effective values back into `settings` so the user's choices
+    /// persist. A field the user did not touch keeps its existing value.
+    fn persist_into(&self, args: &Args, base: &settings::Settings) -> settings::Settings {
+        let mut s = base.clone();
+        s.rate = Some(self.rate);
+        s.concurrency = Some(self.concurrency);
+        s.encoding = self.encoding.clone();
+        s.download_folder = self
+            .folder
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty());
+        if self.user_agent.is_some() {
+            s.user_agent = self.user_agent.clone();
+        }
+        if let Some(sh) = args
+            .solver_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            s.solver_host = Some(sh.to_string());
+        }
+        s
+    }
 }
 
 #[tokio::main]
@@ -234,13 +324,25 @@ fn masked_args() -> String {
 /// The whole pipeline; returns the exit code (fatal errors go through `?`).
 pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
     let started = Instant::now();
+    // Merge CLI flags over settings.json, then persist the effective values so
+    // the user's choices survive to the next run.
+    let settings = settings::Settings::load();
+    let cfg = Config::resolve(args, &settings);
+    let _ = cfg.persist_into(args, &settings).save();
+
     let target = args.url.as_deref().unwrap_or("");
     if target.is_empty() {
         bail!("[PF-USE-URL] no URL given");
     }
     let fetcher = Arc::new(
-        Fetcher::new(args.rate, args.concurrency, args.encoding.clone())
-            .context("[PF-USE-CLIENT] build http client")?,
+        Fetcher::new(
+            cfg.rate,
+            cfg.concurrency,
+            cfg.encoding.clone(),
+            cfg.user_agent.clone(),
+            cfg.solver_url.clone(),
+        )
+        .context("[PF-USE-CLIENT] build http client")?,
     );
 
     run.phase("INDEX", &format!("fetching {target}"));
@@ -344,7 +446,8 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
                 None,
             );
             bail!(
-                "[PF-NET-403CF] no chapters found — the page looks like a Cloudflare challenge, not the novel"
+                "[PF-NET-403CF] Cloudflare protection detected on {}",
+                page.url
             );
         }
         run.error(
@@ -469,15 +572,15 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         &format!(
             "downloading {} chapters (concurrency {}, rate {} req/s)",
             chapter_list.len(),
-            args.concurrency,
-            args.rate
+            cfg.concurrency,
+            cfg.rate
         ),
     );
     eprintln!(
         "-> downloading {} chapters (concurrency {}, rate {} req/s)…",
         chapter_list.len(),
-        args.concurrency,
-        args.rate
+        cfg.concurrency,
+        cfg.rate
     );
     // Chapter bodies spill to a temp spool as each download completes instead
     // of accumulating in RAM — the dominant memory win for long novels.
@@ -564,7 +667,7 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         cover,
         chapters: chapter_list,
     };
-    if let Some(folder) = args.folder.as_deref() {
+    if let Some(folder) = cfg.folder.as_deref() {
         std::fs::create_dir_all(folder).with_context(|| {
             format!(
                 "[PF-EPUB-FOLDER] create download folder {}",
@@ -574,7 +677,7 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
     }
     let out = resolve_output(
         args.output.as_deref(),
-        args.folder.as_deref(),
+        cfg.folder.as_deref(),
         &book.info.title,
     );
     if cfg!(windows) && out.to_string_lossy().chars().count() > 250 {
@@ -772,12 +875,14 @@ fn resolve_output(output: Option<&Path>, folder: Option<&Path>, title: &str) -> 
 }
 
 impl Args {
-    /// Build an Args for a GUI job (CLI-only flags get inert defaults).
+    /// Build an Args for a GUI job (CLI-only flags get inert defaults; the
+    /// solver / user-agent / rate / concurrency / folder defaults come from
+    /// settings.json, merged in by `run_with_log`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn job(
         url: String,
         folder: Option<PathBuf>,
-        rate: f64,
+        rate: Option<f64>,
         from: Option<usize>,
         to: Option<usize>,
         cache: Option<PathBuf>,
@@ -789,7 +894,7 @@ impl Args {
             no_open: false,
             output: None,
             folder,
-            concurrency: 4,
+            concurrency: None,
             rate,
             from,
             to,
@@ -802,6 +907,8 @@ impl Args {
             log_dir: None,
             no_log: false,
             github_token: None,
+            solver_host: None,
+            user_agent: None,
         }
     }
 }

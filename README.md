@@ -76,8 +76,8 @@ directory.
 | `--no-open` | Start the web GUI without opening the browser |
 | `-o, --output <FILE>` | Output EPUB path (default: `<title>.epub`) |
 | `-f, --folder <DIR>` | Download folder for the EPUB, created if missing. A relative `-o` filename is placed inside it; an absolute `-o` wins |
-| `-c, --concurrency <N>` | Parallel chapter downloads (default: 4) |
-| `--rate <RPS>` | Requests per second per origin (default: 2) |
+| `-c, --concurrency <N>` | Parallel chapter downloads (default: settings.json, else 4) |
+| `--rate <RPS>` | Requests per second per origin (default: settings.json, else 2) |
 | `--from <N>` / `--to <N>` | Chapter range, 1-based, inclusive |
 | `--dry-run` | Print detected metadata + full chapter list; download nothing |
 | `--cache <PATH>` | Embedded redb cache file (ACID, single file); re-runs skip finished work. Pointing it at an old cache *directory* migrates it automatically |
@@ -88,6 +88,19 @@ directory.
 | `--log-dir <DIR>` | Write the run log here (default: `%LOCALAPPDATA%\papyfetch\logs` on Windows, `~/Library/Logs/papyfetch` on macOS, `$XDG_DATA_HOME/papyfetch/logs` on Linux) |
 | `--no-log` | Disable the run log file (errors are still reported in-memory) |
 | `--github-token <TOK>` | File a GitHub issue automatically when a run fails (or set `GITHUB_TOKEN`) |
+| `--solver-host <URL>` | Flaresolverr-compatible Cloudflare solver endpoint (e.g. `http://host:8191`); default: `solver_host` in settings.json. Without one, a Cloudflare challenge aborts the run |
+| `--user-agent <UA>` | User-Agent for all site fetches; default: `user_agent` in settings.json |
+
+### Settings
+
+Persistent defaults live in `settings.json` in the platform config dir —
+`%LOCALAPPDATA%\papyfetch\settings.json` on Windows,
+`~/Library/Application Support/papyfetch` on macOS, `$XDG_DATA_HOME/papyfetch`
+elsewhere (the same folder as the cache and run logs). It stores the Cloudflare
+`solver_host`, a custom `user_agent`, the default `download_folder`, and the
+default `rate` / `concurrency` / `encoding`. CLI flags override these, and
+whatever you set is written back after each run so it persists to the next one.
+The web GUI reads and writes the same file (its ⚙ Settings panel).
 
 ### Error reporting
 
@@ -259,11 +272,18 @@ Remaining:
   (`--gui`, fixed port, opens your browser). What remains is running papyfetch
   on a server and reaching it from anywhere (binding beyond `127.0.0.1`,
   auth, multiple users), not just a local machine.
-- **Cloudflare-protected sites** — the challenge page parses as a valid page
-  that contains no chapters; as of 0.3.0 that failure is named explicitly
-  (`PF-NET-403CF` instead of a silent "0 chapters"). A Cloudflare-bypass
-  proxy would fix it outright but requires external tooling; to be
-  implemented in a future version.
+- **Cloudflare-protected sites** — solved since 0.4.5 with an optional
+  [Flaresolverr](https://github.com/FlareSolverr/FlareSolverr) sidecar: set
+  `solver_host` (in `settings.json`, `--solver-host`, or the GUI ⚙ Settings
+  panel) and papyfetch clears a challenge on `PF-NET-403CF`, then reuses the
+  returned `cf_clearance` cookie **and** the solver's User-Agent for that origin,
+  so chapter fetches ride the clearance instead of re-solving. Without a solver,
+  a challenge still aborts the run, naming the URL. As of this crawl, 32 of the
+  446 tracked sources hit a challenge and 30 sit offline at 403. Remaining: a
+  dependency-free native solver ([cfsolve](https://github.com/chris124567/cfsolve)
+  — vendored, runs Cloudflare's challenge JS in a native VM over an impersonated
+  browser TLS fingerprint) so no sidecar is needed; it drags in a BoringSSL build
+  (CMake + C/C++ + libclang), which is why the sidecar shipped first.
 - **Proxy support** — crawling through an HTTP/SOCKS proxy is not supported
   in this version. Planned as a `--proxy` flag; the fetcher already owns its
   HTTP client, so wiring it through is small.

@@ -1,6 +1,7 @@
 # === Build artifacts ===
 /target/
 **/*.rs.bk
+*.exe
 
 # === Runtime outputs: built EPUBs + cleaned-chapter cache ===
 *.epub

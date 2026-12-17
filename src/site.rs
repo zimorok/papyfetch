@@ -95,7 +95,7 @@ pub const FAMILIES: &[Family] = &[
         author: Some(".spe a[href*='/writer/']"),
         cover: Some(".thumbook img"),
         synopsis: Some(".entry-content"),
-        chapter_list: Some(".eplister li a"),
+        chapter_list: Some(".eplister li > a"),
         body: Some("#readernovel, #readerarea"),
     },
     Family {

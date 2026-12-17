@@ -12,6 +12,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI harness: LLM-assisted selector detection for unknown sites
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.6] - 2026-12-17
+
+### Fixed
+
+- **Chapter lists on TS-LN-theme sites no longer double-count.** These sites
+  (e.g. centralnovel.com) list each chapter twice: the reading-page link plus
+  a `/pdf/` download stub — a tiny JS redirect page with no readable body,
+  which failed extraction with `PF-BODY-NOTFOUND`. The mangastream family
+  selector now takes only the direct-child chapter links (`.eplister li > a`),
+  and a general guard in `extract_chapters` drops any `/pdf/` stub whose
+  reading-page twin is also a candidate — covering the family and generic
+  paths alike.
+
 ## [0.4.5] - 2026-12-17
 
 ### Added

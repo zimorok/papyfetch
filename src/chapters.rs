@@ -237,9 +237,20 @@ pub fn extract_chapters(html: &Html, base: &Url, family: Option<&Family>) -> Vec
             chapters = generic;
         }
     }
+    // A `/pdf/` download stub duplicates its reading-page twin (the TS-LN
+    // theme lists both per chapter); drop the stub when the twin is also a
+    // candidate so the chapter count is not doubled.
+    let norm: HashSet<String> = chapters
+        .iter()
+        .map(|c| c.url.as_str().trim_end_matches('/').to_string())
+        .collect();
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for mut c in chapters {
+        let bare = c.url.as_str().trim_end_matches('/');
+        if bare.ends_with("/pdf") && norm.contains(bare.strip_suffix("/pdf").unwrap_or(bare)) {
+            continue;
+        }
         if !seen.insert(c.url.clone()) {
             continue;
         }
@@ -528,5 +539,46 @@ mod tests {
         assert_eq!(chapters[0].url, "https://example.com/novel/s/chapter-1");
         assert_eq!(chapters[0].title, "Chapter 1 One");
         assert_eq!(chapters[0].number, Some(1.0));
+    }
+
+    #[test]
+    fn eplister_pdf_download_links_are_not_chapters() {
+        // TS-LN theme structure: each <li> holds the chapter link (direct
+        // child) plus a /pdf/ download stub nested in div/epl-pdf. The family
+        // selector must take only the direct-child links.
+        let html = Html::parse_document(
+            r#"<html><body><div class="eplister"><ul>
+               <li data-id="1"><a href="/s/capitulo-1/"><div class="epl-num">Vol. 1 Cap. 1</div><div class="epl-title">One</div></a>
+               <div class="epl-pdf"><a href="/s/capitulo-1/pdf/" class="dlpdf"><i class="fas"></i></a></div></li>
+               <li data-id="2"><a href="/s/capitulo-2/"><div class="epl-num">Vol. 1 Cap. 2</div><div class="epl-title">Two</div></a>
+               <div class="epl-pdf"><a href="/s/capitulo-2/pdf/" class="dlpdf"><i class="fas"></i></a></div></li>
+               <li data-id="3"><a href="/s/capitulo-3/"><div class="epl-num">Vol. 1 Cap. 3</div><div class="epl-title">Three</div></a>
+               <div class="epl-pdf"><a href="/s/capitulo-3/pdf/" class="dlpdf"><i class="fas"></i></a></div></li>
+               </ul></div></body></html>"#,
+        );
+        let base = Url::parse("https://example.com/s").unwrap();
+        let fam = crate::site::FAMILIES
+            .iter()
+            .find(|f| f.name == "mangastream")
+            .unwrap();
+        let chapters = extract_chapters(&html, &base, Some(fam));
+        assert_eq!(chapters.len(), 3, "pdf stubs must not double the list");
+        assert!(chapters.iter().all(|c| !c.url.ends_with("/pdf/")));
+        assert_eq!(chapters[0].url, "https://example.com/s/capitulo-1/");
+    }
+
+    #[test]
+    fn generic_scan_drops_pdf_stubs_with_a_reading_twin() {
+        let html = Html::parse_document(
+            r#"<html><body><ul>
+               <li><a href="/s/chapter-1">Chapter 1 One</a> <a href="/s/chapter-1/pdf/"><i></i></a></li>
+               <li><a href="/s/chapter-2">Chapter 2 Two</a> <a href="/s/chapter-2/pdf/"><i></i></a></li>
+               <li><a href="/s/chapter-3">Chapter 3 Three</a> <a href="/s/chapter-3/pdf/"><i></i></a></li>
+               </ul></body></html>"#,
+        );
+        let base = Url::parse("https://example.com/s").unwrap();
+        let chapters = extract_chapters(&html, &base, None);
+        assert_eq!(chapters.len(), 3);
+        assert!(chapters.iter().all(|c| !c.url.ends_with("/pdf/")));
     }
 }

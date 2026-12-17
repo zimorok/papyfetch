@@ -16,7 +16,7 @@ use axum::extract::Path;
 use axum::extract::State;
 use axum::http::{StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
@@ -103,6 +103,8 @@ pub(crate) async fn serve(port: u16, no_open: bool) -> anyhow::Result<()> {
         .route("/api/ping", get(ping))
         .route("/api/jobs", post(create_job))
         .route("/api/settings", get(get_settings).post(save_settings))
+        .route("/api/update/check", get(update_check))
+        .route("/api/update/apply", post(update_apply))
         .route("/api/jobs/{id}/events", get(job_events))
         .route("/api/jobs/{id}/result", get(job_result))
         .route("/api/jobs/{id}/cover", get(job_cover))
@@ -142,9 +144,54 @@ fn probe_papyfetch(port: u16) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Serve the embedded UI. `Html` sets `Content-Type: text/html`, so the browser
-/// renders the page instead of showing its source.
-async fn index() -> Html<&'static str> {
-    Html(GUI_HTML)
+/// renders the page instead of showing its source. The running version is
+/// injected into the `__VERSION__` placeholder so the page always shows it.
+async fn index() -> axum::response::Response {
+    (
+        axum::http::StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        GUI_HTML.replace("__VERSION__", crate::update::CURRENT_VERSION),
+    )
+        .into_response()
+}
+
+/// Report whether a newer papyfetch release exists. Uses the 24 h cache when
+/// fresh; otherwise checks GitHub (redirect trick, API as fallback).
+async fn update_check() -> axum::response::Response {
+    match crate::update::check(false).await {
+        Ok(info) => (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!(info)),
+        )
+            .into_response(),
+        Err(e) => (
+            axum::http::StatusCode::BAD_GATEWAY,
+            axum::Json(serde_json::json!({ "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Download + verify + replace the running executable on demand (the GUI's
+/// Update button). The server keeps serving the old image until restarted.
+async fn update_apply() -> axum::response::Response {
+    match crate::update::apply().await {
+        Ok(report) => (
+            axum::http::StatusCode::OK,
+            axum::Json(serde_json::json!({
+                "ok": true,
+                "updated": report.updated,
+                "from": report.from,
+                "to": report.to,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            axum::Json(serde_json::json!({ "ok": false, "error": format!("{e:#}") })),
+        )
+            .into_response(),
+    }
 }
 
 /// Identity probe used to recognise an existing papyfetch GUI on the port.

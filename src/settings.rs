@@ -41,6 +41,11 @@ pub struct Settings {
     /// Default forced charset (e.g. `gbk`); `None` auto-detects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+
+    /// Passive update checks at startup (default `true`). `Some(false)` opts
+    /// out of the once-per-day GitHub release check and its one-line notice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_check: Option<bool>,
 }
 
 impl Settings {
@@ -170,6 +175,7 @@ mod tests {
             rate: Some(3.5),
             concurrency: Some(8),
             encoding: None,
+            update_check: None,
         };
         let text = serde_json::to_string(&s).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();

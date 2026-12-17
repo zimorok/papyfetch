@@ -59,7 +59,10 @@ pub fn exit_meaning(code: u8) -> &'static str {
 pub fn exit_for_code(code: &str) -> u8 {
     if code.starts_with("PF-NET-403CF") || code == "PF-CF" {
         EXIT_CF
-    } else if code.starts_with("PF-NET") || code.starts_with("PF-DECODE") {
+    } else if code.starts_with("PF-NET")
+        || code.starts_with("PF-DECODE")
+        || code.starts_with("PF-UPD")
+    {
         EXIT_NET
     } else if code.starts_with("PF-SITE") {
         EXIT_EXTRACT

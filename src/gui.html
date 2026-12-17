@@ -87,6 +87,10 @@
   .hint{color:var(--muted);font-size:12.5px;margin-top:14px}
   a.dl{display:inline-block;text-decoration:none}
   footer{color:#5b6675;font-size:12px;margin-top:26px;text-align:center}
+  /* self-update */
+  header .ver{font-size:12px;color:var(--muted);border:1px solid var(--border);border-radius:999px;padding:2px 10px;flex:none}
+  .updline{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .updline button{padding:8px 16px;font-size:13px}
 </style>
 </head>
 <body>
@@ -95,6 +99,7 @@
    <img class="logo" src="/logo.svg" alt="papyfetch">
    <h1>papy<b>fetch</b></h1>
    <span class="tag">novel URL → EPUB · generic crawler</span>
+   <span class="ver" id="verBadge">v__VERSION__</span>
  </header>
  <p class="sub">Paste a novel landing-page URL. papyfetch detects the site family, collects the chapter list, downloads every chapter and writes a single EPUB. Progress streams live below.</p>
 
@@ -115,10 +120,19 @@
    <div class="actions">
      <button id="go">Convert to EPUB</button>
      <span class="status" id="status"></span>
-   </div>
- </div>
+     </div>
+     </div>
 
- <!-- ── settings (the single source for every option) ── -->
+     <!-- ── update banner (shown only when a newer release exists) ── -->
+     <div class="card hidden" id="updCard" style="border-left:3px solid var(--accent2)">
+     <div class="updline">
+     <span id="updText"></span>
+     <button class="ghost" id="updBtn">Update now</button>
+     </div>
+     <span class="status" id="updStatus"></span>
+     </div>
+
+     <!-- ── settings (the single source for every option) ── -->
  <div class="card">
    <details id="settingsBox">
      <summary>⚙ Settings — saved to settings.json, reused on every run</summary>
@@ -151,6 +165,12 @@
          <label for="setEnc">Encoding (optional)</label>
          <input type="text" id="setEnc" placeholder="auto-detect" spellcheck="false">
        </div>
+     </div>
+     <div style="margin-top:14px">
+       <label style="text-transform:none;font-size:13px;color:var(--text);display:flex;gap:8px;align-items:center;cursor:default">
+         <input type="checkbox" id="setUpdCheck" style="width:auto;margin:0">
+         Check for updates once per day (notice only — install with <code>papyfetch --update</code>)
+       </label>
      </div>
      <div class="actions" style="margin-top:14px">
        <button class="ghost" id="saveSettings">Save settings</button>
@@ -204,7 +224,7 @@
    <div class="actions"><button class="ghost" id="again2">Try another URL</button></div>
  </div>
 
- <footer>papyfetch · runs locally on a fixed port · no data leaves your machine except the novel fetches</footer>
+ <footer>papyfetch v__VERSION__ · runs locally on a fixed port · no data leaves your machine except the novel fetches and the daily update check</footer>
 </div>
 
 <script>
@@ -396,6 +416,7 @@ async function loadSettings(){
     $("setRate").value = (s.rate != null) ? s.rate : "";
     $("setConc").value = (s.concurrency != null) ? s.concurrency : "";
     $("setEnc").value = s.encoding || "";
+    $("setUpdCheck").checked = (s.update_check !== false);
     if (data.path) $("settingsPath").textContent = "Settings file: " + data.path;
   }catch(e){ /* settings are optional; a failed load is not fatal */ }
 }
@@ -408,7 +429,9 @@ async function saveSettings(){
     download_folder: $("setFolder").value.trim() || null,
     rate: $("setRate").value !== "" ? parseFloat($(setRate).value) : null,
     concurrency: $("setConc").value !== "" ? parseInt($("setConc").value, 10) : null,
-    encoding: $("setEnc").value.trim() || null
+    encoding: $("setEnc").value.trim() || null,
+    // checked = default (omit the key); unchecked opts out explicitly
+    update_check: $("setUpdCheck").checked ? null : false
   };
   setStatus("saving…");
   try{
@@ -432,6 +455,45 @@ async function saveSettings(){
 
 $("saveSettings").addEventListener("click", saveSettings);
 window.addEventListener("DOMContentLoaded", loadSettings);
+
+// ── self-update: check GitHub releases, install on demand ──
+async function checkUpdates(){
+  try{
+    const res = await fetch("/api/update/check");
+    if (!res.ok) return;
+    const d = await res.json();
+    if (d.latest && !d.up_to_date){
+      $("updText").textContent = "Update available: " + d.latest + " (you have v" + d.current + ")";
+      $("updCard").classList.remove("hidden");
+    }
+  }catch(e){ /* offline or no releases yet: stay quiet */ }
+}
+
+async function applyUpdate(){
+  $("updBtn").disabled = true;
+  $("updStatus").textContent = "downloading and installing…";
+  try{
+    const res = await fetch("/api/update/apply", { method: "POST" });
+    const d = await res.json();
+    if (res.ok && d.ok && d.updated){
+      $("updText").textContent = "Updated to v" + d.to + " — restart papyfetch to run the new version.";
+      $("updBtn").classList.add("hidden");
+      $("updStatus").textContent = "";
+    }else if (res.ok && d.ok){
+      $("updStatus").textContent = "already up to date (v" + d.to + ")";
+      $("updBtn").disabled = false;
+    }else{
+      $("updStatus").textContent = "error: " + (d.error || ("HTTP " + res.status));
+      $("updBtn").disabled = false;
+    }
+  }catch(e){
+    $("updStatus").textContent = "error: " + e.message;
+    $("updBtn").disabled = false;
+  }
+}
+
+$("updBtn").addEventListener("click", applyUpdate);
+window.addEventListener("DOMContentLoaded", checkUpdates);
 
 // Reconnect to a previous job after a page refresh.
 window.addEventListener("DOMContentLoaded", () => {

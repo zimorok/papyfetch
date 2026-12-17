@@ -12,6 +12,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI harness: LLM-assisted selector detection for unknown sites
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.9] - 2026-12-17
+
+### Added
+
+- **Update checker + self-update against the GitHub releases**
+  (`src/update.rs`). `--check-update` reports whether a newer release exists;
+  `--update` downloads the platform asset, verifies it against the release's
+  `.sha256` sidecar (releases ship one from 0.4.9 on) and replaces the running
+  executable in place — restart to run the new version. Latest-version
+  detection takes the highest valid version from the GitHub releases list
+  (GitHub's own "latest release" is time-ordered and can lag a parallel
+  release), with the rate-limit-free `releases/latest` redirect as fallback.
+  A passive check runs at most
+  once per 24 h (cached in `update-check.json`) and announces each new version
+  once; disable it with `"update_check": false` in settings.json or the GUI
+  checkbox. Failures carry `PF-UPD-*` codes (exit 3).
+- The GUI shows the running version in its header and footer, and offers an
+  update banner with a one-click **Update now** button
+  (`GET /api/update/check`, `POST /api/update/apply`).
+
+### Changed
+
+- `-v` / `--version` now print the app version (was `-V`); `--verbose` keeps
+  its long form.
+
 ## [0.4.8] - 2026-12-17
 
 ### Changed

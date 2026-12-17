@@ -88,7 +88,10 @@ the current directory.
 | `--no-cover` | Skip the cover |
 | `--encoding <NAME>` | Force a charset (e.g. `gbk`), overriding detection |
 | `--max-pages <N>` | Cap chapter-list pagination pages (default: 100; 0 = unlimited) |
-| `-v, --verbose` | Per-chapter progress output |
+| `--verbose` | Per-chapter progress output |
+| `-v, --version` | Print the app version and exit |
+| `--check-update` | Check GitHub releases for a newer papyfetch and report (no download) |
+| `--update` | Download, SHA-256-verify and install the newest papyfetch in place; restart to run it |
 | `--log-dir <DIR>` | Write the run log here (default: `%LOCALAPPDATA%\papyfetch\logs` on Windows, `~/Library/Logs/papyfetch` on macOS, `$XDG_DATA_HOME/papyfetch/logs` on Linux) |
 | `--no-log` | Disable the run log file (errors are still reported in-memory) |
 | `--github-token <TOK>` | File a GitHub issue automatically when a run fails (or set `GITHUB_TOKEN`) |
@@ -104,7 +107,19 @@ elsewhere (the same folder as the cache and run logs). It stores the Cloudflare
 `solver_host`, a custom `user_agent`, the default `download_folder`, and the
 default `rate` / `concurrency` / `encoding`. CLI flags override these, and
 whatever you set is written back after each run so it persists to the next one.
-The web GUI reads and writes the same file (its ⚙ Settings panel).
+The web GUI reads and writes the same file (its ⚙ Settings panel), including
+the `update_check` toggle (default on).
+
+### Updates
+
+papyfetch checks the GitHub releases itself. `--check-update` reports whether
+a newer release exists; `--update` downloads the platform asset, verifies it
+against the release's `.sha256` sidecar and replaces the running executable in
+place — restart to run the new version. A passive check runs at most once per
+24 h (cached in `update-check.json` beside settings.json) and announces each
+new version once; `"update_check": false` in settings.json (or the GUI
+checkbox) turns it off. The GUI shows the running version in its header and
+offers an **Update now** button when a newer release exists.
 
 ### Error reporting
 
@@ -139,7 +154,8 @@ exit:      1 — partial chapter failure (EPUB still written)
 
 Every failure carries a stable `PF-<DOMAIN>-<CODE>` identifier (`PF-NET-*`
 network, `PF-SITE-*` extraction, `PF-CH-*` per chapter, `PF-CACHE-*`,
-`PF-EPUB-*`, `PF-RUN-*`) so any report can be pinned to an exact cause.
+`PF-EPUB-*`, `PF-UPD-*` self-update, `PF-RUN-*`) so any report can be pinned
+to an exact cause.
 When a run ends non-zero, the error, the log path and the codes are printed
 automatically, and papyfetch offers to file a GitHub issue pre-filled with
 the log tail:

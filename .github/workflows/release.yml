@@ -60,6 +60,18 @@ jobs:
             *windows*) cp "target/${{ matrix.target }}/release/papyfetch.exe" "staged/papyfetch-${VERSION}-${{ matrix.name }}.exe" ;;
             *)         cp "target/${{ matrix.target }}/release/papyfetch"     "staged/papyfetch-${VERSION}-${{ matrix.name }}" ;;
           esac
+          # Per-asset SHA-256 sidecars so the built-in updater can verify
+          # downloads (papyfetch >= 0.4.9 checks <asset>.sha256 when present).
+          cd staged
+          for f in papyfetch-*; do
+            case "$f" in *.sha256) continue ;; esac
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$f"
+            else
+              shasum -a 256 "$f"
+            fi > "$f.sha256"
+          done
+          cd ..
           # `gh release upload` fails when the release does not exist yet, so
           # create it on first arrival. The three matrix jobs race; a lost
           # "release already exists" error is fine — the winner created it.

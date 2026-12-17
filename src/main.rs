@@ -27,6 +27,7 @@ mod server;
 mod settings;
 mod site;
 mod spool;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,6 +49,7 @@ use site::Family;
 #[command(
     name = "papyfetch",
     version,
+    disable_version_flag = true,
     about = "Download a novel from a URL into an EPUB — generic crawler, pure Rust."
 )]
 struct Args {
@@ -116,8 +118,21 @@ struct Args {
     max_pages: usize,
 
     /// Per-chapter progress output.
-    #[arg(short, long)]
+    #[arg(long)]
     verbose: bool,
+
+    /// Show the app version and exit.
+    #[arg(short = 'v', long = "version", action = clap::ArgAction::Version)]
+    version: (),
+
+    /// Check GitHub releases for a newer papyfetch and report (no download).
+    #[arg(long)]
+    check_update: bool,
+
+    /// Download, verify and install the newest papyfetch in place, then
+    /// report (restart to run the new version).
+    #[arg(long)]
+    update: bool,
 
     /// Write the run log to this directory
     /// (default: platform logs dir, e.g. %LOCALAPPDATA%\papyfetch\logs).
@@ -225,6 +240,17 @@ impl Config {
 async fn main() {
     let args = Args::parse();
 
+    // Update flows: pure maintenance ops — no crawl, no run log. Checked
+    // before the GUI default so `papyfetch --check-update` never serves.
+    if args.check_update || args.update {
+        if let Err(e) = update::cli_flow(args.update).await {
+            let code = log::exit_for_code(&log::classify(&e));
+            eprintln!("error: {e:#}");
+            std::process::exit(code as i32);
+        }
+        return;
+    }
+
     // GUI mode: serve the web UI on a fixed port, open the browser, and keep
     // serving until the user stops it. Each job gets its own run log. It is
     // the default whenever no URL is given; --gui requests it explicitly.
@@ -234,6 +260,13 @@ async fn main() {
             std::process::exit(1);
         }
         return;
+    }
+
+    // Passive update notice: at most one network check per 24 h (cached in
+    // update-check.json beside settings.json), each new version announced
+    // once, silent on failure. Opt out with "update_check": false.
+    if let Some(msg) = update::passive_notice().await {
+        eprintln!("{msg}");
     }
 
     // CLI mode. The URL is required (clap enforces it unless --gui is set).
@@ -905,6 +938,9 @@ impl Args {
             encoding: None,
             max_pages: 100,
             verbose: true,
+            version: (),
+            check_update: false,
+            update: false,
             log_dir: None,
             no_log: false,
             github_token: None,

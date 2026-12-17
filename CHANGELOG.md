@@ -12,6 +12,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI harness: LLM-assisted selector detection for unknown sites
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.8] - 2026-12-17
+
+### Changed
+
+- **GUI cleanup: one place for every option.** The job form's duplicated
+  "Save folder" and "Rate limit" inputs are gone — folder, rate,
+  concurrency, encoding, solver host and user-agent now live only in the
+  Settings panel (settings.json), which every run uses. The per-job form
+  keeps just the URL and the optional chapter range.
+
 ## [0.4.7] - 2026-12-17
 
 ### Changed

@@ -61,17 +61,21 @@ cargo build --release
 ## Usage
 
 ```sh
+# no URL → the web GUI opens in your browser (the default mode)
+papyfetch
+
+# with a URL → download straight to an EPUB
 papyfetch "https://freewebnovel.com/novel/becoming-a-russian-oligarch-after-rebirth"
 ```
 
-writes `Becoming a Russian Oligarch After Rebirth.epub` into the current
-directory.
+The second form writes `Becoming a Russian Oligarch After Rebirth.epub` into
+the current directory.
 
 ### Options
 
 | Option | Description |
 | --- | --- |
-| `--gui` | Open the web GUI in your default browser on a fixed port (see [Web GUI](#web-gui)) |
+| `--gui` | Open the web GUI in your default browser on a fixed port — the default when no URL is given (see [Web GUI](#web-gui)) |
 | `--port <N>` | Port for the web GUI (default: 6220) |
 | `--no-open` | Start the web GUI without opening the browser |
 | `-o, --output <FILE>` | Output EPUB path (default: `<title>.epub`) |
@@ -171,10 +175,12 @@ papyfetch --encoding gbk "<novel URL>"
 
 ## Web GUI
 
-Prefer a browser to the command line? Run:
+Prefer a browser to the command line? The web GUI is the default — running
+`papyfetch` with no URL starts it:
 
 ```sh
-papyfetch --gui
+papyfetch          # opens http://127.0.0.1:6220 in your browser
+papyfetch --gui    # explicit equivalent; --port <N> / --no-open adjust it
 ```
 
 papyfetch starts a small local web server on a **fixed port**
@@ -287,20 +293,6 @@ Remaining:
 - **Proxy support** — crawling through an HTTP/SOCKS proxy is not supported
   in this version. Planned as a `--proxy` flag; the fetcher already owns its
   HTTP client, so wiring it through is small.
-
-## Versioning
-
-Current version: **0.4.4** — history in [CHANGELOG.md](CHANGELOG.md).
-The version in `Cargo.toml` is the single source of truth; the binary
-reports it via `papyfetch --version`; releases are tagged `vX.Y.Z`.
-
-Versioning rules (x.y.z):
-
-- **z** (patch) — bumped for every improvement: bug fixes, small tweaks,
-  new features, documentation, dependency updates. Every code change ships
-  as a new z release.
-- **y** (minor) — kept for compatibility; new features bump the z, not the y.
-- **x** (major) — reserved for breaking changes to the CLI or output.
 
 ## License
 

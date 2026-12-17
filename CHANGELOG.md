@@ -12,6 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI harness: LLM-assisted selector detection for unknown sites
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.7] - 2026-12-17
+
+### Changed
+
+- **The web GUI now opens by default.** Running `papyfetch` with no URL starts
+  the web UI (and opens the browser tab) instead of printing a usage error.
+  `papyfetch <URL>` still downloads from the command line; `--gui` remains as
+  an explicit way to request the GUI.
+
 ## [0.4.6] - 2026-12-17
 
 ### Fixed

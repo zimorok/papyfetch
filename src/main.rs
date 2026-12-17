@@ -51,11 +51,11 @@ use site::Family;
     about = "Download a novel from a URL into an EPUB — generic crawler, pure Rust."
 )]
 struct Args {
-    /// Novel landing-page URL.
-    #[arg(required_unless_present = "gui")]
+    /// Novel landing-page URL. Omit it to open the web GUI (the default mode).
     url: Option<String>,
 
-    /// Open the web GUI in your default browser on a fixed port.
+    /// Open the web GUI in your default browser — the default when no URL is
+    /// given.
     #[arg(long)]
     gui: bool,
 
@@ -226,8 +226,9 @@ async fn main() {
     let args = Args::parse();
 
     // GUI mode: serve the web UI on a fixed port, open the browser, and keep
-    // serving until the user stops it. Each job gets its own run log.
-    if args.gui {
+    // serving until the user stops it. Each job gets its own run log. It is
+    // the default whenever no URL is given; --gui requests it explicitly.
+    if args.gui || args.url.is_none() {
         if let Err(e) = server::serve(args.port, args.no_open).await {
             eprintln!("error: {e:#}");
             std::process::exit(1);

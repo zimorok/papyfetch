@@ -73,6 +73,107 @@ impl Settings {
     }
 }
 
+/// The default download location: the OS Downloads directory with a
+/// `papyfetch` subfolder — `<Downloads>/papyfetch`. `None` when the OS
+/// directory cannot be determined (callers fall back to the cwd).
+pub fn default_download_folder() -> Option<PathBuf> {
+    os_downloads_dir().map(|d| d.join("papyfetch"))
+}
+
+/// The Windows Downloads folder via `SHGetKnownFolderPath(FOLDERID_Downloads)`,
+/// falling back to `%USERPROFILE%\Downloads`. Resolves redirected Downloads
+/// folders (users who moved them to another drive) correctly.
+#[cfg(windows)]
+fn os_downloads_dir() -> Option<PathBuf> {
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+    // FOLDERID_Downloads — {374DE290-123F-4565-9164-39C4925E467B}
+    const FOLDERID_DOWNLOADS: Guid = Guid {
+        data1: 0x374de290,
+        data2: 0x123f,
+        data3: 0x4565,
+        data4: [0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b],
+    };
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHGetKnownFolderPath(
+            id: *const Guid,
+            flags: u32,
+            token: isize,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoTaskMemFree(mem: *mut core::ffi::c_void);
+    }
+
+    unsafe {
+        let mut raw: *mut u16 = std::ptr::null_mut();
+        // S_OK = 0. No KGKF_CREATE: the folder normally exists, and the
+        // papyfetch subfolder is created on demand by the run itself.
+        let hr = SHGetKnownFolderPath(&FOLDERID_DOWNLOADS, 0, 0, &mut raw);
+        if hr == 0 && !raw.is_null() {
+            let mut len = 0usize;
+            while *raw.add(len) != 0 {
+                len += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(raw, len));
+            CoTaskMemFree(raw.cast());
+            if !s.is_empty() {
+                return Some(PathBuf::from(s));
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE").map(|h| Path::new(&h).join("Downloads"))
+}
+
+/// macOS Downloads folder: `~/Downloads`.
+#[cfg(target_os = "macos")]
+fn os_downloads_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|h| Path::new(&h).join("Downloads"))
+}
+
+/// Linux/other-Unix Downloads folder: honor `XDG_DOWNLOAD_DIR` from
+/// `~/.config/user-dirs.dirs` when present, else `~/Downloads`.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn os_downloads_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let home = Path::new(&home);
+    let dirs_file = home.join(".config").join("user-dirs.dirs");
+    if let Ok(text) = std::fs::read_to_string(&dirs_file) {
+        for line in text.lines() {
+            let Some(rest) = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=") else {
+                continue;
+            };
+            let v = rest.trim().trim_matches('"').trim();
+            let expanded = if let Some(tail) = v.strip_prefix("$HOME") {
+                home.join(tail.trim_start_matches('/'))
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                v.to_string()
+            };
+            if !expanded.is_empty() {
+                return Some(PathBuf::from(expanded));
+            }
+        }
+    }
+    Some(home.join("Downloads"))
+}
+
+/// Platforms with no known Downloads convention: none (caller falls back).
+#[cfg(not(any(windows, unix)))]
+fn os_downloads_dir() -> Option<PathBuf> {
+    None
+}
+
 /// Normalize a user-supplied solver host into a full Flaresolverr API URL:
 /// prepends `http://` when the scheme is missing and appends `/v1` when no
 /// path is present. Empty/whitespace input yields `None`.
@@ -135,6 +236,18 @@ pub fn default_settings_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_download_folder_is_downloads_papyfetch() {
+        // Every CI/dev host has a determinable home, so this must resolve;
+        // the last path segment is always the papyfetch subfolder.
+        let d = default_download_folder().expect("OS downloads dir");
+        assert_eq!(
+            d.file_name().map(|n| n.to_string_lossy().to_string()),
+            Some("papyfetch".to_string())
+        );
+        assert!(os_downloads_dir().is_some());
+    }
 
     #[test]
     fn bare_host_gets_scheme_and_v1() {

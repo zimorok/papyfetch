@@ -19,6 +19,7 @@ mod chapters;
 mod clean;
 mod content;
 mod epub;
+mod library;
 mod log;
 mod model;
 mod net;
@@ -69,12 +70,13 @@ struct Args {
     #[arg(long)]
     no_open: bool,
 
-    /// Output EPUB path (default: <title>.epub).
+    /// Output EPUB path (default: <title>.epub inside the download folder).
     #[arg(short, long)]
     output: Option<PathBuf>,
 
     /// Download folder for the EPUB (created if missing). A relative -o
-    /// filename is placed inside it; an absolute -o wins.
+    /// filename is placed inside it; an absolute -o wins. Default:
+    /// download_folder in settings.json, else <OS Downloads>/papyfetch.
     #[arg(short, long)]
     folder: Option<PathBuf>,
 
@@ -134,6 +136,12 @@ struct Args {
     #[arg(long)]
     update: bool,
 
+    /// Update known novels when their sites have new chapters: every novel
+    /// in the library is re-checked (or just the given URL) and only the new
+    /// chapters are downloaded, rewriting the EPUB in place. See the README.
+    #[arg(long)]
+    update_novels: bool,
+
     /// Write the run log to this directory
     /// (default: platform logs dir, e.g. %LOCALAPPDATA%\papyfetch\logs).
     #[arg(long)]
@@ -173,6 +181,19 @@ struct Config {
 }
 
 impl Config {
+    /// The folder EPUBs land in: the user's choice (`--folder` or
+    /// `download_folder` in settings.json), else the built-in default —
+    /// `<OS Downloads>/papyfetch` (see `settings::default_download_folder`).
+    /// `None` only when neither exists and the OS Downloads directory cannot
+    /// be determined (the run then falls back to the cwd, as before). The
+    /// built-in default is deliberately NOT persisted, so a Downloads folder
+    /// moved after the fact is never baked into settings.json.
+    fn download_folder(&self) -> Option<PathBuf> {
+        self.folder
+            .clone()
+            .or_else(settings::default_download_folder)
+    }
+
     fn resolve(args: &Args, settings: &settings::Settings) -> Self {
         let rate = args.rate.unwrap_or_else(|| settings.rate.unwrap_or(2.0));
         let concurrency = args.concurrency.or(settings.concurrency).unwrap_or(4);
@@ -216,11 +237,13 @@ impl Config {
         s.rate = Some(self.rate);
         s.concurrency = Some(self.concurrency);
         s.encoding = self.encoding.clone();
-        s.download_folder = self
-            .folder
-            .as_deref()
-            .map(|p| p.to_string_lossy().into_owned())
-            .filter(|s| !s.is_empty());
+        // Only the user's explicit choice persists; the built-in default is
+        // applied at run time (see `download_folder`).
+        if let Some(f) = self.folder.as_deref()
+            && !f.to_string_lossy().is_empty()
+        {
+            s.download_folder = Some(f.to_string_lossy().into_owned());
+        }
         if self.user_agent.is_some() {
             s.user_agent = self.user_agent.clone();
         }
@@ -249,6 +272,55 @@ async fn main() {
             std::process::exit(code as i32);
         }
         return;
+    }
+
+    // Novel-update flow: diff library novels against their sites and fetch
+    // only the new chapters. Checked before the GUI default so
+    // `papyfetch --update-novels` (no URL) never serves.
+    if args.update_novels {
+        let run = if args.no_log {
+            RunLog::disabled()
+        } else {
+            RunLog::init(log::InitOpts {
+                log_dir: args.log_dir.clone(),
+                args_line: masked_args(),
+                url: args
+                    .url
+                    .clone()
+                    .unwrap_or_else(|| "(library update)".to_string()),
+            })
+        };
+        log::install_panic_hook();
+        log::set_global(run.clone());
+        match update_novels_flow(&args, &run).await {
+            Ok(code) => {
+                run.finish(code);
+                if code != log::EXIT_OK && run.has_errors() {
+                    let code = run
+                        .first_error_code()
+                        .unwrap_or_else(|| "PF-RUN-ERROR".to_string());
+                    let message = run.error_histogram();
+                    let tok = token(&args);
+                    report::report_failure(&run, &code, &message, tok.as_deref()).await;
+                }
+                std::process::exit(code as i32);
+            }
+            Err(e) => {
+                let code = log::classify(&e);
+                let raw = e
+                    .chain()
+                    .next()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "error".to_string());
+                let message = log::strip_code_marker(&code, &raw);
+                run.error(&code, &message, Some(&e));
+                let exit_code = log::exit_for_code(&code);
+                run.finish(exit_code);
+                let tok = token(&args);
+                report::report_failure(&run, &code, &message, tok.as_deref()).await;
+                std::process::exit(exit_code as i32);
+            }
+        }
     }
 
     // GUI mode: serve the web UI on a fixed port, open the browser, and keep
@@ -620,6 +692,9 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
     // of accumulating in RAM — the dominant memory win for long novels.
     let spool = Arc::new(spool::Spool::create().context("[PF-EPUB-SPOOL] create chapter spool")?);
     let mut ok_count = 0usize;
+    // Indices of the chapters that downloaded OK, for the library record:
+    // failed chapters stay out, so the next `--update-novels` retries them.
+    let mut ok_indices: Vec<usize> = Vec::new();
     let mut failed = 0usize;
     let mut set: JoinSet<(usize, Result<()>)> = JoinSet::new();
     for (i, ch) in chapter_list.iter().enumerate() {
@@ -662,6 +737,7 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         match r {
             Ok(()) => {
                 ok_count += 1;
+                ok_indices.push(i);
                 run.note_ok();
             }
             Err(e) => {
@@ -701,7 +777,8 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         cover,
         chapters: chapter_list,
     };
-    if let Some(folder) = cfg.folder.as_deref() {
+    let folder = cfg.download_folder();
+    if let Some(folder) = folder.as_deref() {
         std::fs::create_dir_all(folder).with_context(|| {
             format!(
                 "[PF-EPUB-FOLDER] create download folder {}",
@@ -709,11 +786,7 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
             )
         })?;
     }
-    let out = resolve_output(
-        args.output.as_deref(),
-        cfg.folder.as_deref(),
-        &book.info.title,
-    );
+    let out = resolve_output(args.output.as_deref(), folder.as_deref(), &book.info.title);
     if cfg!(windows) && out.to_string_lossy().chars().count() > 250 {
         run.warn(
             "PF-EPUB-PATH",
@@ -746,6 +819,7 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         epub_path: out.clone(),
         epub_bytes: size,
     });
+    record_in_library(args, &book, &out, &ok_indices, run);
     eprintln!(
         "OK wrote {} ({} bytes; {}/{} chapters ok, {} failed) in {:.0}s",
         out.display(),
@@ -765,6 +839,279 @@ pub(crate) async fn run_with_log(args: &Args, run: &RunLog) -> Result<u8> {
         return Ok(log::EXIT_PARTIAL);
     }
     Ok(log::EXIT_OK)
+}
+
+/// Remember this novel in the library so `--update-novels` can diff against
+/// it later. Keyed by the URL the user gave (falling back to the final page
+/// URL); only chapters that downloaded OK are recorded, so a failed chapter
+/// is retried by the next update. Chapter URLs merge with any previous
+/// record, so a range download (`--from/--to`) does not make the rest of
+/// the book look new later. Best effort: a library that cannot be written
+/// warns but never fails the run.
+fn record_in_library(args: &Args, book: &Book, out: &Path, ok_indices: &[usize], run: &RunLog) {
+    let cache_db = args.cache.as_deref().map(|p| {
+        if p.is_dir() {
+            p.join("cache.redb")
+        } else {
+            p.to_path_buf()
+        }
+    });
+    let epub_abs = std::path::absolute(out)
+        .or_else(|_| std::fs::canonicalize(out))
+        .unwrap_or_else(|_| out.to_path_buf());
+    let key = args
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or(book.info.source_url.as_str())
+        .to_string();
+    let mut lib = library::Library::load();
+    let mut known: Vec<String> = match lib.find(&key) {
+        Some(r) => r.chapter_urls.clone(),
+        None => Vec::new(),
+    };
+    let mut seen: std::collections::HashSet<String> = known.iter().cloned().collect();
+    for &i in ok_indices {
+        let url = book.chapters[i].url.clone();
+        if seen.insert(url.clone()) {
+            known.push(url);
+        }
+    }
+    lib.upsert(library::NovelRecord {
+        url: key,
+        title: book.info.title.clone(),
+        author: book.info.author.clone(),
+        epub_path: epub_abs.to_string_lossy().into_owned(),
+        cache_path: cache_db.map(|p| p.to_string_lossy().into_owned()),
+        chapter_urls: known,
+        updated_at: log::now_epoch(),
+    });
+    if let Err(e) = lib.save() {
+        run.warn(
+            "PF-LIB-SAVE",
+            &format!("could not save the novel library: {e}"),
+        );
+    }
+}
+
+/// `--update-novels [URL]`: check the library novels (or one given URL)
+/// against their sites and download only the chapters that are new. The
+/// recorded cache makes the old chapters free; the EPUB is rewritten in
+/// place with the full, updated book.
+pub(crate) async fn update_novels_flow(args: &Args, run: &RunLog) -> Result<u8> {
+    let settings = settings::Settings::load();
+    let cfg = Config::resolve(args, &settings);
+    let lib = library::Library::load();
+
+    let explicit = args
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
+    let targets: Vec<library::NovelRecord> = match &explicit {
+        Some(u) => lib.find(u).cloned().into_iter().collect(),
+        None => lib.novels.clone(),
+    };
+
+    // A URL that is not in the library yet: do the ordinary full download,
+    // which records the novel for future updates.
+    if let Some(u) = &explicit
+        && targets.is_empty()
+    {
+        eprintln!("-> {u} is not in the library yet — downloading it in full");
+        run.phase("LIBRARY", &format!("{u} not in library — full download"));
+        return run_with_log(args, run).await;
+    }
+    if targets.is_empty() {
+        eprintln!("-> the library is empty — download a novel first, or pass a URL");
+        run.phase("LIBRARY", "library is empty");
+        run.set_result(RunResult {
+            exit_code: log::EXIT_OK,
+            title: "Library update".to_string(),
+            author: String::new(),
+            synopsis: "The library is empty — download a novel first.".to_string(),
+            chapter_count: 0,
+            ok_count: 0,
+            failed_count: 0,
+            detected_count: 0,
+            cover: None,
+            epub_path: PathBuf::new(),
+            epub_bytes: 0,
+        });
+        return Ok(log::EXIT_OK);
+    }
+
+    eprintln!("-> checking {} novel(s) for new chapters…", targets.len());
+    run.phase(
+        "LIBRARY",
+        &format!("checking {} novel(s) for new chapters", targets.len()),
+    );
+
+    let mut updated = 0usize;
+    let mut up_to_date = 0usize;
+    let mut failed = 0usize;
+    let mut partial = 0usize;
+    let mut new_total = 0usize;
+    for rec in &targets {
+        let label = if rec.title.is_empty() {
+            rec.url.clone()
+        } else {
+            rec.title.clone()
+        };
+        match update_one_novel(args, &cfg, run, rec).await {
+            Ok(None) => up_to_date += 1,
+            Ok(Some((n, code))) => {
+                updated += 1;
+                new_total += n;
+                if code != log::EXIT_OK {
+                    partial += 1;
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                let code = log::classify(&e);
+                let raw = e
+                    .chain()
+                    .next()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "update failed".to_string());
+                let msg = log::strip_code_marker(&code, &raw);
+                run.error(&code, &format!("{label}: {msg}"), Some(&e));
+                eprintln!("warn: [{code}] {label}: {e}");
+            }
+        }
+    }
+
+    let mut summary = format!(
+        "{updated} updated ({new_total} new chapters), {up_to_date} up to date, {failed} failed"
+    );
+    if partial > 0 {
+        summary.push_str(&format!(", {partial} partial"));
+    }
+    run.info(&summary);
+    eprintln!("OK library update: {summary}");
+    // Guarantee a result for the GUI even when no novel was re-downloaded
+    // (run_with_log already set one for each novel it ran).
+    if updated == 0 {
+        run.set_result(RunResult {
+            exit_code: if failed > 0 || partial > 0 {
+                log::EXIT_PARTIAL
+            } else {
+                log::EXIT_OK
+            },
+            title: "Library update".to_string(),
+            author: String::new(),
+            synopsis: summary,
+            chapter_count: new_total,
+            ok_count: new_total,
+            failed_count: failed + partial,
+            detected_count: new_total,
+            cover: None,
+            epub_path: PathBuf::new(),
+            epub_bytes: 0,
+        });
+    }
+    if failed > 0 || partial > 0 {
+        Ok(log::EXIT_PARTIAL)
+    } else {
+        Ok(log::EXIT_OK)
+    }
+}
+
+/// Check one novel for new chapters; if there are any, run the ordinary
+/// pipeline over it (the recorded cache makes the old chapters free) and
+/// rewrite its EPUB in place. `Ok(None)` = up to date, `Ok(Some((n, code)))`
+/// = updated with n new chapters and the run's exit code.
+async fn update_one_novel(
+    args: &Args,
+    cfg: &Config,
+    run: &RunLog,
+    rec: &library::NovelRecord,
+) -> Result<Option<(usize, u8)>> {
+    let fetcher = Arc::new(
+        Fetcher::new(
+            cfg.rate,
+            cfg.concurrency,
+            cfg.encoding.clone(),
+            cfg.user_agent.clone(),
+            cfg.solver_url.clone(),
+        )
+        .context("[PF-USE-CLIENT] build http client")?,
+    );
+    eprintln!("-> fetching {}", rec.url);
+    let page = fetcher.fetch(&rec.url).await?;
+    let base = Url::parse(&page.url).context("[PF-USE-URL] final url")?;
+    let family = {
+        let html = Html::parse_document(&page.html);
+        site::detect_family(&html, &base)
+    };
+    let chapters = chapters::collect_chapters(&fetcher, &page, family, args.max_pages).await?;
+    if chapters.is_empty() {
+        if net::looks_like_challenge(&page.html) {
+            bail!("[PF-NET-403CF] Cloudflare challenge on {}", page.url);
+        }
+        bail!("[PF-SITE-NOCHAPS] no chapters found on {}", page.url);
+    }
+    let label = if rec.title.is_empty() {
+        page.url.as_str()
+    } else {
+        rec.title.as_str()
+    };
+    let new = library::new_chapters(&chapters, &rec.chapter_urls);
+    if new.is_empty() {
+        eprintln!("-> {label}: up to date ({} chapters)", chapters.len());
+        run.info(&format!(
+            "{label}: up to date ({} chapters)",
+            chapters.len()
+        ));
+        return Ok(None);
+    }
+    eprintln!("-> {label}: {} new chapter(s), updating…", new.len());
+    for c in new.iter().take(10) {
+        eprintln!("   + {}", c.title);
+    }
+    if new.len() > 10 {
+        eprintln!("   + {} more", new.len() - 10);
+    }
+    run.phase("LIBRARY", &format!("{label}: {} new chapters", new.len()));
+    if args.dry_run {
+        run.info(&format!(
+            "{label}: {} new chapter(s) (dry run — nothing downloaded)",
+            new.len()
+        ));
+        return Ok(Some((new.len(), log::EXIT_OK)));
+    }
+
+    // Rebuild through the ordinary pipeline: the recorded cache (or the
+    // shared default cache) makes the old chapters free, the new ones are
+    // downloaded, and the EPUB is rewritten at the recorded path.
+    let cache = args
+        .cache
+        .clone()
+        .or_else(|| rec.cache_path.as_deref().map(PathBuf::from))
+        .or_else(|| Some(default_cache_path()));
+    let output = if rec.epub_path.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(&rec.epub_path))
+    };
+    let mut job = Args::job(rec.url.clone(), None, None, None, None, cache);
+    job.output = output;
+    job.verbose = args.verbose;
+    job.no_cover = args.no_cover;
+    job.max_pages = args.max_pages;
+    job.encoding = args.encoding.clone();
+    job.rate = args.rate;
+    job.concurrency = args.concurrency;
+    job.log_dir = args.log_dir.clone();
+    job.no_log = args.no_log;
+    job.github_token = args.github_token.clone();
+    job.solver_host = args.solver_host.clone();
+    job.user_agent = args.user_agent.clone();
+    let code = run_with_log(&job, run).await?;
+    Ok(Some((new.len(), code)))
 }
 
 /// Fetch one chapter, find its content container, clean it.
@@ -941,6 +1288,7 @@ impl Args {
             version: (),
             check_update: false,
             update: false,
+            update_novels: false,
             log_dir: None,
             no_log: false,
             github_token: None,

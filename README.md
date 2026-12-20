@@ -69,7 +69,8 @@ papyfetch "https://freewebnovel.com/novel/becoming-a-russian-oligarch-after-rebi
 ```
 
 The second form writes `Becoming a Russian Oligarch After Rebirth.epub` into
-the current directory.
+the download folder (`<OS Downloads>/papyfetch` by default; see
+[Settings](#settings)).
 
 ### Options
 
@@ -78,8 +79,8 @@ the current directory.
 | `--gui` | Open the web GUI in your default browser on a fixed port — the default when no URL is given (see [Web GUI](#web-gui)) |
 | `--port <N>` | Port for the web GUI (default: 6220) |
 | `--no-open` | Start the web GUI without opening the browser |
-| `-o, --output <FILE>` | Output EPUB path (default: `<title>.epub`) |
-| `-f, --folder <DIR>` | Download folder for the EPUB, created if missing. A relative `-o` filename is placed inside it; an absolute `-o` wins |
+| `-o, --output <FILE>` | Output EPUB path (default: `<title>.epub` inside the download folder) |
+| `-f, --folder <DIR>` | Download folder for the EPUB, created if missing. A relative `-o` filename is placed inside it; an absolute `-o` wins. Default: `download_folder` in settings.json, else `<OS Downloads>/papyfetch` |
 | `-c, --concurrency <N>` | Parallel chapter downloads (default: settings.json, else 4) |
 | `--rate <RPS>` | Requests per second per origin (default: settings.json, else 2) |
 | `--from <N>` / `--to <N>` | Chapter range, 1-based, inclusive |
@@ -92,6 +93,7 @@ the current directory.
 | `-v, --version` | Print the app version and exit |
 | `--check-update` | Check GitHub releases for a newer papyfetch and report (no download) |
 | `--update` | Download, SHA-256-verify and install the newest papyfetch in place; restart to run it |
+| `--update-novels` | Update known novels when their sites have new chapters: re-checks every novel in the library (or just the given URL) and downloads only the new chapters, rewriting the EPUB in place (see [Novel updates](#novel-updates)) |
 | `--log-dir <DIR>` | Write the run log here (default: `%LOCALAPPDATA%\papyfetch\logs` on Windows, `~/Library/Logs/papyfetch` on macOS, `$XDG_DATA_HOME/papyfetch/logs` on Linux) |
 | `--no-log` | Disable the run log file (errors are still reported in-memory) |
 | `--github-token <TOK>` | File a GitHub issue automatically when a run fails (or set `GITHUB_TOKEN`) |
@@ -108,7 +110,10 @@ elsewhere (the same folder as the cache and run logs). It stores the Cloudflare
 default `rate` / `concurrency` / `encoding`. CLI flags override these, and
 whatever you set is written back after each run so it persists to the next one.
 The web GUI reads and writes the same file (its ⚙ Settings panel), including
-the `update_check` toggle (default on).
+the `update_check` toggle (default on). When no `download_folder` is set,
+EPUBs go to `<OS Downloads>/papyfetch` (created on demand) — that built-in
+default is not written to settings.json, so moving your Downloads folder
+later is never baked in.
 
 ### Updates
 
@@ -120,6 +125,31 @@ place — restart to run the new version. A passive check runs at most once per
 new version once; `"update_check": false` in settings.json (or the GUI
 checkbox) turns it off. The GUI shows the running version in its header and
 offers an **Update now** button when a newer release exists.
+
+### Novel updates
+
+Every successful download is recorded in the novel library — `library.json`
+in the same config dir as settings.json (URL, title, EPUB path, cache path
+and the chapter URLs already downloaded). `--update-novels` uses that record
+to bring your EPUBs up to date when the site publishes new chapters:
+
+```sh
+# check every novel in the library; download only what is new
+papyfetch --update-novels
+
+# check a single novel (an unknown URL is downloaded in full and recorded)
+papyfetch --update-novels "https://example.com/novel/my-story"
+
+# see what is new without downloading anything
+papyfetch --update-novels --dry-run
+```
+
+For each novel the site's current chapter list is diffed against the record.
+Chapters you already have are served from the recorded cache (no refetch);
+only genuinely new chapters hit the network, and the EPUB is rewritten in
+place with the full, updated book. Failed chapters stay out of the record, so
+the next `--update-novels` retries them. The web GUI lists the library with
+per-novel **Update** buttons and **Update all** (📚 Library card).
 
 ### Error reporting
 

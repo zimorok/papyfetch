@@ -85,6 +85,11 @@
   .errcard .code{font-family:var(--mono);color:var(--err);font-size:13px}
   .errcard .msg{margin:6px 0 0;color:#c3ccd8}
   .hint{color:var(--muted);font-size:12.5px;margin-top:14px}
+  .librow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--border)}
+  .librow:first-child{border-top:0}
+  .librow b{display:block}
+  .librow .libmeta{font-size:12.5px;color:var(--muted)}
+  .librow button{padding:7px 14px;font-size:13px}
   a.dl{display:inline-block;text-decoration:none}
   footer{color:#5b6675;font-size:12px;margin-top:26px;text-align:center}
   /* self-update */
@@ -123,6 +128,16 @@
      </div>
      </div>
 
+     <!-- ── library (novels already downloaded — update with one click) ── -->
+     <div class="card hidden" id="libCard">
+     <div class="updline">
+     <span style="font-weight:600">📚 Library — <span id="libCount">0</span> novel(s)</span>
+     <button class="ghost" id="libUpdateAll">Update all</button>
+     </div>
+     <div id="libList" style="margin-top:6px"></div>
+     <p class="hint">Update re-checks each novel's site, downloads only the new chapters and rewrites the EPUB in place — cached chapters are not refetched. The CLI equivalent is <code>papyfetch --update-novels</code>.</p>
+     </div>
+
      <!-- ── update banner (shown only when a newer release exists) ── -->
      <div class="card hidden" id="updCard" style="border-left:3px solid var(--accent2)">
      <div class="updline">
@@ -149,7 +164,7 @@
      <div class="row" style="margin-top:12px">
        <div>
          <label for="setFolder">Download folder</label>
-         <input type="text" id="setFolder" placeholder="current directory" spellcheck="false">
+         <input type="text" id="setFolder" placeholder="&lt;Downloads&gt;/papyfetch (default)" spellcheck="false">
        </div>
        <div>
          <label for="setRate">Rate limit (req/s, 0 = unlimited)</label>
@@ -374,6 +389,7 @@ function showResult(d){
   }
   $("dl").href = "/api/jobs/" + jobId + "/download";
   $("dl").download = d.epub_name || "novel.epub";
+  loadLibrary(); // a download/update just changed the library
 }
 
 function showError(code, msg){
@@ -403,6 +419,67 @@ $("go").addEventListener("click", startJob);
 $("url").addEventListener("keydown", (e) => { if (e.key === "Enter") startJob(); });
 $("again").addEventListener("click", resetForm);
 $("again2").addEventListener("click", resetForm);
+
+// ── library: novels already downloaded, one-click update ──
+async function loadLibrary(){
+  let novels;
+  try{
+    const res = await fetch("/api/library");
+    novels = (await res.json()).novels || [];
+  }catch(e){ return; } // the library is optional; a failed load is not fatal
+  const card = $("libCard");
+  if (!novels.length){ card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  $("libCount").textContent = novels.length;
+  const list = $("libList");
+  list.innerHTML = "";
+  for (const n of novels){
+    const row = document.createElement("div");
+    row.className = "librow";
+    const meta = document.createElement("div");
+    const t = document.createElement("b");
+    t.textContent = n.title || n.url;
+    const m = document.createElement("span");
+    m.className = "libmeta";
+    m.textContent = (n.chapters || 0) + " chapters · updated " + (n.updated || "?");
+    meta.appendChild(t);
+    meta.appendChild(m);
+    const btn = document.createElement("button");
+    btn.className = "ghost";
+    btn.textContent = "Update";
+    btn.addEventListener("click", () => startUpdate(n.url));
+    row.appendChild(meta);
+    row.appendChild(btn);
+    list.appendChild(row);
+  }
+}
+
+async function startUpdate(url){
+  clearUI();
+  setRunning(true);
+  $("status").textContent = "checking for new chapters…";
+  const body = { mode: "update_novels" };
+  if (url) body.url = url;
+  try{
+    const res = await fetch("/api/jobs", {
+      method:"POST",
+      headers:{ "Content-Type":"application/json" },
+      body: JSON.stringify(body)
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const data = await res.json();
+    jobId = data.id;
+    history.replaceState(null, "", "#job=" + jobId);
+    connect(jobId);
+  }catch(e){
+    setRunning(false);
+    $("progCard").classList.add("hidden");
+    showError("CLIENT", "Could not start the update: " + e.message);
+  }
+}
+
+$("libUpdateAll").addEventListener("click", () => startUpdate(null));
+window.addEventListener("DOMContentLoaded", loadLibrary);
 
 // ── settings (settings.json) — the single source for every option ──
 async function loadSettings(){

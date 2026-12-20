@@ -52,13 +52,19 @@ struct Job {
 
 #[derive(Deserialize)]
 struct JobRequest {
-    url: String,
-    /// Where to write the EPUB (None -> current directory).
+    /// Novel landing-page URL. Required for downloads; optional for
+    /// `update_novels` (omitted = update every novel in the library).
+    url: Option<String>,
+    /// Where to write the EPUB (None -> the default download folder).
     folder: Option<String>,
     /// Requests per second (0 = uncapped).
     rate: Option<f64>,
     from: Option<usize>,
     to: Option<usize>,
+    /// `"update_novels"` runs the library update flow (diff against the
+    /// recorded chapter list, fetch only new chapters) instead of a plain
+    /// download.
+    mode: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -103,6 +109,7 @@ pub(crate) async fn serve(port: u16, no_open: bool) -> anyhow::Result<()> {
         .route("/api/ping", get(ping))
         .route("/api/jobs", post(create_job))
         .route("/api/settings", get(get_settings).post(save_settings))
+        .route("/api/library", get(library_list))
         .route("/api/update/check", get(update_check))
         .route("/api/update/apply", post(update_apply))
         .route("/api/jobs/{id}/events", get(job_events))
@@ -230,6 +237,31 @@ async fn save_settings(Json(settings): Json<crate::settings::Settings>) -> Respo
     }
 }
 
+/// The novel library for the GUI's library card: every novel papyfetch has
+/// downloaded, with chapter counts and last-update stamps. Each row's Update
+/// button starts an `update_novels` job for that URL.
+async fn library_list() -> Response {
+    let lib = crate::library::Library::load();
+    let novels: Vec<_> = lib
+        .novels
+        .iter()
+        .map(|n| {
+            json!({
+                "url": n.url,
+                "title": n.title,
+                "author": n.author,
+                "chapters": n.chapter_urls.len(),
+                "epub": std::path::Path::new(&n.epub_path)
+                    .file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+                "updated": log::utc_stamp(n.updated_at),
+            })
+        })
+        .collect();
+    (StatusCode::OK, Json(json!({ "novels": novels }))).into_response()
+}
+
 /// Browser-tab icon, served from the embedded `.ico`.
 async fn favicon_ico() -> Response {
     ([(header::CONTENT_TYPE, "image/x-icon")], FAVICON_ICO).into_response()
@@ -250,8 +282,9 @@ async fn logo_svg() -> Response {
 }
 
 async fn create_job(State(state): State<AppState>, Json(req): Json<JobRequest>) -> Response {
-    let url = req.url.trim().to_string();
-    if url.is_empty() {
+    let is_update = req.mode.as_deref() == Some("update_novels");
+    let url = req.url.unwrap_or_default().trim().to_string();
+    if url.is_empty() && !is_update {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "url is required" })),
@@ -264,21 +297,32 @@ async fn create_job(State(state): State<AppState>, Json(req): Json<JobRequest>) 
     let run = RunLog::init(InitOpts {
         log_dir: None,
         args_line: format!("papyfetch --gui (job {id})"),
-        url: url.clone(),
+        url: if url.is_empty() {
+            "(library update)".to_string()
+        } else {
+            url.clone()
+        },
     });
     run.set_observer(tx);
     // Make this job's log the process-wide target so library-level progress
     // (retries, pagination, cache hits) streams to this job too.
     log::set_global(run.clone());
 
-    let args = Args::job(
-        url,
+    let mut args = Args::job(
+        url.clone(),
         req.folder.map(std::path::PathBuf::from),
         req.rate,
         req.from,
         req.to,
         Some(default_cache_path()),
     );
+    if is_update {
+        // Update mode: the URL (when given) filters to one novel; omitted
+        // updates the whole library. The recorded per-novel caches win over
+        // the shared default inside the flow.
+        args.update_novels = true;
+        args.url = if url.is_empty() { None } else { Some(url) };
+    }
 
     {
         let mut jobs = state.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -294,7 +338,12 @@ async fn create_job(State(state): State<AppState>, Json(req): Json<JobRequest>) 
 
     let run_bg = run.clone();
     let handle = tokio::spawn(async move {
-        match run_with_log(&args, &run_bg).await {
+        let outcome = if args.update_novels {
+            crate::update_novels_flow(&args, &run_bg).await
+        } else {
+            run_with_log(&args, &run_bg).await
+        };
+        match outcome {
             Ok(code) => {
                 if let Some(result) = run_bg.result() {
                     run_bg.emit_done(&result);

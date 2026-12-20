@@ -12,6 +12,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI harness: LLM-assisted selector detection for unknown sites
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.10] - 2026-12-20
+
+### Added
+
+- **Novel library + `--update-novels`**: every successful run now records the
+  novel (URL, title, EPUB path, cache path, successfully downloaded chapter
+  URLs) in `library.json` beside settings.json. `papyfetch --update-novels`
+  re-checks every library novel against its site and downloads only the new
+  chapters — the recorded cache makes the old ones free — then rewrites the
+  EPUB in place. Pass a URL (`papyfetch --update-novels <url>`) to check a
+  single novel; an unknown URL is downloaded in full and recorded. Failed
+  chapters are left out of the record, so the next update retries them.
+  Combine with `--dry-run` to see what is new without downloading.
+- **GUI library card**: the web UI lists every downloaded novel (📚 Library)
+  with chapter counts, last-update stamps and per-novel **Update** buttons,
+  plus **Update all** (`GET /api/library`; update jobs reuse the normal job
+  stream with `mode: "update_novels"`).
+
+### Changed
+
+- EPUBs now land in `<OS Downloads>/papyfetch` by default instead of the
+  current directory (Windows: `SHGetKnownFolderPath(FOLDERID_Downloads)`, so
+  a redirected Downloads folder resolves correctly; macOS: `~/Downloads`;
+  Linux: the XDG download dir, else `~/Downloads`). `--folder` and
+  `download_folder` in settings.json still win; the built-in default is not
+  persisted, so moving the Downloads folder later is never baked in.
+
 ## [0.4.9] - 2026-12-17
 
 ### Added

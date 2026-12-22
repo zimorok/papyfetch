@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AI harness: LLM-assisted selector detection for unknown sites
 - `--proxy` flag for HTTP/SOCKS proxying
 
+## [0.4.11] - 2026-12-20
+
+### Changed
+
+- **README condensed** into a short summary (quick start, feature overview,
+  key options, exit codes); the full TODO list is retained. The version badge
+  (stale at 0.4.4) now tracks the released version.
+
 ## [0.4.10] - 2026-12-20
 
 ### Added
